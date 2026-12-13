@@ -1,73 +1,86 @@
-from contextlib import asynccontextmanager
-import hashlib, hmac, json, time
+import hashlib
+import hmac
+import json
+from typing import Any, Dict, Optional
 from urllib.parse import parse_qsl
-from fastapi import HTTPException, Request
+from fastapi import Header, HTTPException, Query
 from app.config import settings
-from app.db import connect
 
 
-
-@asynccontextmanager
-async def db_connection():
-    db = await connect()
+def verify_telegram_webapp_data(init_data: str, bot_token: str) -> Optional[Dict[str, Any]]:
+    if not init_data or not bot_token:
+        return None
     try:
-        yield db
-    finally:
-        await db.close()
+        parsed = dict(parse_qsl(init_data, keep_blank_values=True))
+        received_hash = parsed.pop("hash", None)
+        if not received_hash:
+            return None
 
-def validate_init_data(init_data: str) -> dict:
-    if not settings.bot_token:
-        raise HTTPException(503, "Telegram authentication is not configured")
-    try:
-        values = dict(parse_qsl(init_data, keep_blank_values=True))
-        received = values.pop("hash")
-        auth_date = int(values.get("auth_date", "0"))
-        if abs(time.time() - auth_date) > 86400:
-            raise ValueError("initData expired")
-        check = "\n".join(f"{k}={v}" for k, v in sorted(values.items()))
-        secret = hmac.new(b"WebAppData", settings.bot_token.encode(), hashlib.sha256).digest()
-        calculated = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(calculated, received):
-            raise ValueError("invalid hash")
-        user = json.loads(values["user"])
-        return user
-    except Exception as exc:
-        raise HTTPException(401, "Invalid Telegram session") from exc
+        data_check_string = "\n".join(
+            f"{k}={v}" for k, v in sorted(parsed.items(), key=lambda x: x[0])
+        )
+        secret_key = hmac.new(b"WebAppData", bot_token.encode("utf-8"), hashlib.sha256).digest()
+        calculated_hash = hmac.new(
+            secret_key, data_check_string.encode("utf-8"), hashlib.sha256
+        ).hexdigest()
 
-async def current_user(request: Request):
-    init_data = request.headers.get("X-Telegram-Init-Data", "")
-    if not init_data:
-        raise HTTPException(401, "Open BeautySlot from Telegram to sign in")
-    tg = validate_init_data(init_data)
-    async with db_connection() as db:
-        cur = await db.execute("SELECT * FROM users WHERE telegram_id=?", (tg["id"],))
-        user = await cur.fetchone()
-        if not user:
-            ref = request.query_params.get("startapp", "")
-            referred_by = None
-            if ref.startswith("ref_") and ref[4:].isdigit():
-                referred_by = int(ref[4:])
-            cur = await db.execute("INSERT INTO users(telegram_id,username,full_name,referred_by) VALUES(?,?,?,?)", (tg["id"], tg.get("username"), (tg.get("first_name", "") + " " + tg.get("last_name", "")).strip(), referred_by))
-            uid = cur.lastrowid
-            if settings.trial_enabled and settings.trial_days:
-                await db.execute("UPDATE users SET trial_used=1, subscription_until=datetime('now', ?) WHERE id=?", (f"+{settings.trial_days} days", uid))
-            await db.commit()
-            cur = await db.execute("SELECT * FROM users WHERE id=?", (uid,))
-            user = await cur.fetchone()
-        if user["is_blocked"]:
-            raise HTTPException(403, "Account is disabled")
-        return dict(user)
+        if not hmac.compare_digest(calculated_hash, received_hash):
+            return None
 
-async def active_user(request: Request):
-    user = await current_user(request)
-    from datetime import datetime
-    value = user.get("subscription_until")
-    if not value:
-        raise HTTPException(402, "Пробный период завершён. Оформите подписку через команду /plans в боте.")
-    try:
-        expires = datetime.fromisoformat(value)
-        if expires <= datetime.now():
-            raise HTTPException(402, "Подписка завершена. Оформите продление через команду /plans в боте.")
-    except ValueError:
-        raise HTTPException(503, "Не удалось проверить срок подписки. Обратитесь в поддержку.")
-    return user
+        user_raw = parsed.get("user")
+        if user_raw:
+            parsed["user_obj"] = json.loads(user_raw)
+        return parsed
+    except Exception:
+        return None
+
+
+def extract_user_id(
+    x_telegram_init_data: Optional[str] = Header(default=None, alias="X-Telegram-Init-Data"),
+    x_admin_id: Optional[str] = Header(default=None, alias="X-Admin-Id"),
+    admin_id: Optional[int] = Query(default=None),
+) -> Optional[int]:
+    if x_telegram_init_data:
+        verified = verify_telegram_webapp_data(x_telegram_init_data, settings.BOT_TOKEN)
+        if verified and isinstance(verified.get("user_obj"), dict):
+            uid = verified["user_obj"].get("id")
+            if uid:
+                return int(uid)
+        if not settings.BOT_TOKEN:
+            parsed = dict(parse_qsl(x_telegram_init_data, keep_blank_values=True))
+            if "user" in parsed:
+                try:
+                    return int(json.loads(parsed["user"]).get("id"))
+                except Exception:
+                    pass
+
+    if x_admin_id and str(x_admin_id).strip().isdigit():
+        return int(str(x_admin_id).strip())
+
+    if admin_id:
+        return int(admin_id)
+
+    return None
+
+
+def is_admin_user(user_id: Optional[int]) -> bool:
+    if not user_id:
+        return False
+    admins = settings.admin_id_list
+    if not admins:
+        return True
+    return int(user_id) in admins
+
+
+async def require_admin(
+    x_telegram_init_data: Optional[str] = Header(default=None, alias="X-Telegram-Init-Data"),
+    x_admin_id: Optional[str] = Header(default=None, alias="X-Admin-Id"),
+    admin_id: Optional[int] = Query(default=None),
+) -> int:
+    uid = extract_user_id(x_telegram_init_data, x_admin_id, admin_id)
+    if not is_admin_user(uid):
+        raise HTTPException(
+            status_code=403,
+            detail="Доступ запрещён. Убедитесь, что ваш Telegram ID добавлен в ADMIN_IDS.",
+        )
+    return uid or settings.primary_admin_id

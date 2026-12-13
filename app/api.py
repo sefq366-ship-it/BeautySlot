@@ -1,266 +1,530 @@
-from contextlib import asynccontextmanager
-import json, logging
-from datetime import datetime
-from fastapi import FastAPI, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException, Header, Query, Request
 from pydantic import BaseModel, Field
-import httpx
-from app.auth import current_user, active_user
+from app.auth import extract_user_id, is_admin_user, require_admin
 from app.config import settings
-from app.db import connect
+from app.db import get_db
+from app.services import (
+    apply_promo_code,
+    build_messenger_links,
+    ensure_user_profile,
+    run_backup_and_send_to_main_admin,
+)
+
+router = APIRouter(prefix="/api")
 
 
-@asynccontextmanager
-async def db_connection():
-    db = await connect()
+class ClientIn(BaseModel):
+    full_name: str = Field(..., min_length=1)
+    phone: str = Field(..., min_length=5)
+    telegram_id: Optional[int] = None
+    telegram_username: str = ""
+    master_id: Optional[int] = None
+    procedure_id: Optional[int] = None
+    appointment_date: str = ""
+    appointment_time: str = ""
+    promo_code_used: str = ""
+    discount_percent: int = 0
+    notes: str = ""
+    status: str = "new"
+
+
+class ProcedureIn(BaseModel):
+    title: str = Field(..., min_length=1)
+    category: str = "Основные услуги"
+    duration_min: int = 60
+    price: float = 0
+    description: str = ""
+    is_active: int = 1
+
+
+class MasterIn(BaseModel):
+    name: str = Field(..., min_length=1)
+    specialty: str = ""
+    phone: str = ""
+    work_schedule: str = "Пн-Сб 10:00–20:00"
+    is_active: int = 1
+
+
+class SupportIn(BaseModel):
+    telegram_id: Optional[int] = None
+    sender_name: str = Field(..., min_length=1)
+    contact: str = ""
+    message: str = Field(..., min_length=2)
+
+
+class PromoCheckIn(BaseModel):
+    promo_code: str
+    telegram_id: Optional[int] = None
+    phone: str = ""
+
+
+async def notify_admin_bot(request: Request, text: str) -> None:
+    bot = getattr(request.app.state, "bot", None)
+    main_admin_id = settings.primary_admin_id
+    if bot and main_admin_id:
+        try:
+            await bot.send_message(chat_id=main_admin_id, text=text, parse_mode="HTML")
+        except Exception as e:
+            print(f"[NOTIFY ADMIN ERROR] {e}")
+
+
+@router.get("/health")
+async def health_check():
+    return {"status": "ok", "service": "BEAUTYSLOT"}
+
+
+@router.get("/me")
+async def get_current_context(
+    x_telegram_init_data: Optional[str] = Header(default=None, alias="X-Telegram-Init-Data"),
+    x_admin_id: Optional[str] = Header(default=None, alias="X-Admin-Id"),
+    admin_id: Optional[int] = Query(default=None),
+    user_id: Optional[int] = Query(default=None),
+):
+    resolved_uid = extract_user_id(x_telegram_init_data, x_admin_id, admin_id) or user_id
+    admin_flag = is_admin_user(resolved_uid)
+    profile = None
+    if resolved_uid:
+        profile = await ensure_user_profile(resolved_uid)
+    return {
+        "user_id": resolved_uid,
+        "is_admin": admin_flag,
+        "profile": profile,
+        "referral_rules": {
+            "inviter_discount": settings.REFERRAL_INVITER_DISCOUNT,
+            "invitee_discount": settings.REFERRAL_INVITEE_DISCOUNT,
+        },
+    }
+
+
+@router.get("/public/bootstrap")
+async def get_public_bootstrap():
+    db = await get_db()
     try:
-        yield db
+        m_cur = await db.execute("SELECT * FROM masters WHERE is_active = 1 ORDER BY id ASC")
+        masters = [dict(r) for r in await m_cur.fetchall()]
+
+        p_cur = await db.execute("SELECT * FROM procedures WHERE is_active = 1 ORDER BY category ASC, title ASC")
+        procedures = [dict(r) for r in await p_cur.fetchall()]
+
+        return {
+            "masters": masters,
+            "procedures": procedures,
+            "referral_rules": {
+                "inviter_discount": settings.REFERRAL_INVITER_DISCOUNT,
+                "invitee_discount": settings.REFERRAL_INVITEE_DISCOUNT,
+            },
+        }
     finally:
         await db.close()
 
-log = logging.getLogger("beautyslot.api")
-DEFAULT_CATEGORIES = ["Ногтевой сервис", "Волосы и парикмахерские услуги", "Брови и ресницы", "Макияж", "Косметология и уход за кожей", "Массаж и SPA", "Депиляция", "Перманентный макияж", "Тату и пирсинг", "Свадебные и выездные услуги", "Другое"]
 
-class ClientIn(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
-    phone: str = Field(default="", max_length=40)
-    notes: str = Field(default="", max_length=2000)
-class ServiceIn(BaseModel):
-    title: str = Field(min_length=1, max_length=120)
-    category: str = Field(default="Другое", max_length=100)
-    price: int = Field(default=0, ge=0, le=10000000)
-    duration: int = Field(default=60, ge=5, le=1440)
-class AppointmentIn(BaseModel):
-    client_id: int
-    service_id: int | None = None
-    starts_at: str
-    ends_at: str
-    notes: str = ""
-class TicketIn(BaseModel):
-    message: str = Field(min_length=3, max_length=4000)
-class BetaIn(BaseModel):
-    payload: dict
+@router.post("/public/promo/validate")
+async def validate_promo(payload: PromoCheckIn):
+    code = payload.promo_code.strip().upper()
+    if not code:
+        raise HTTPException(status_code=400, detail="Введите промокод")
+    db = await get_db()
+    try:
+        cur = await db.execute("SELECT telegram_id, full_name, referral_code FROM users WHERE UPPER(referral_code) = ?", (code,))
+        inviter = await cur.fetchone()
+        if not inviter:
+            return {"valid": False, "message": "Промокод не найден."}
+        if payload.telegram_id and int(inviter["telegram_id"]) == int(payload.telegram_id):
+            return {"valid": False, "message": "Нельзя применить свой собственный промокод."}
+        return {
+            "valid": True,
+            "promo_code": inviter["referral_code"],
+            "discount_percent": settings.REFERRAL_INVITEE_DISCOUNT,
+            "message": f"Промокод активен! Скидка {settings.REFERRAL_INVITEE_DISCOUNT}% будет применена.",
+        }
+    finally:
+        await db.close()
 
-def build_api(bot):
-    app = FastAPI(title="BeautySlot API", version="1.0.0")
 
-    @app.exception_handler(Exception)
-    async def unhandled(request: Request, exc: Exception):
-        log.exception("Unhandled API error path=%s", request.url.path)
-        return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+@router.post("/public/register")
+async def register_client_booking(payload: ClientIn, request: Request):
+    db = await get_db()
+    try:
+        applied_discount = payload.discount_percent or 0
+        promo_msg = ""
+        if payload.promo_code_used.strip():
+            promo_res = await apply_promo_code(
+                payload.promo_code_used,
+                invitee_telegram_id=payload.telegram_id,
+                invitee_phone=payload.phone,
+            )
+            if promo_res.get("valid"):
+                applied_discount = max(applied_discount, int(promo_res.get("invitee_discount", 0)))
+                promo_msg = f"\n🎁 Промокод: <b>{payload.promo_code_used.strip().upper()}</b> (скидка {applied_discount}%)"
 
-    @app.get("/health")
-    async def health():
-        async with db_connection() as db:
-            await db.execute("SELECT 1")
-        return {"status": "ok", "service": "beautyslot"}
+        if payload.telegram_id:
+            await ensure_user_profile(payload.telegram_id, payload.telegram_username, payload.full_name)
+            await db.execute(
+                "UPDATE users SET phone = COALESCE(NULLIF(?, ''), phone), full_name = COALESCE(NULLIF(?, ''), full_name) WHERE telegram_id = ?",
+                (payload.phone, payload.full_name, payload.telegram_id),
+            )
 
-    @app.get("/api/me")
-    async def me(user=Depends(current_user)):
-        async with db_connection() as db:
-            cur = await db.execute("SELECT COUNT(*) n FROM clients WHERE owner_id=?", (user["id"],)); clients = (await cur.fetchone())["n"]
-            cur = await db.execute("SELECT COUNT(*) n FROM appointments WHERE owner_id=? AND date(starts_at)=date('now','localtime') AND status='booked'", (user["id"],)); today = (await cur.fetchone())["n"]
-            cur = await db.execute("SELECT COUNT(*) n FROM services WHERE owner_id=? AND active=1", (user["id"],)); services = (await cur.fetchone())["n"]
-        return {"id": user["id"], "name": user["full_name"], "username": user["username"], "subscription_until": user["subscription_until"], "clients": clients, "today_appointments": today, "services": services, "is_admin": user["telegram_id"] in settings.admin_ids}
+        cur = await db.execute(
+            """
+            INSERT INTO clients (
+                telegram_id, full_name, phone, telegram_username,
+                master_id, procedure_id, appointment_date, appointment_time,
+                promo_code_used, discount_percent, notes, status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payload.telegram_id,
+                payload.full_name.strip(),
+                payload.phone.strip(),
+                payload.telegram_username.strip().lstrip("@"),
+                payload.master_id,
+                payload.procedure_id,
+                payload.appointment_date.strip(),
+                payload.appointment_time.strip(),
+                payload.promo_code_used.strip().upper(),
+                applied_discount,
+                payload.notes.strip(),
+                payload.status or "new",
+            ),
+        )
+        client_id = cur.lastrowid
+        await db.commit()
 
-    @app.get("/api/referral")
-    async def referral(user=Depends(current_user)):
-        return {"referral_link": f"https://t.me/{settings.bot_username}?start=ref_{user['id']}", "bonus_days": settings.referral_bonus_days}
+        master_name = "Не выбран"
+        if payload.master_id:
+            mc = await db.execute("SELECT name FROM masters WHERE id = ?", (payload.master_id,))
+            mr = await mc.fetchone()
+            if mr:
+                master_name = mr["name"]
 
-    @app.get("/api/categories")
-    async def categories(user=Depends(active_user)):
-        async with db_connection() as db:
-            cur = await db.execute("SELECT title FROM categories WHERE owner_id IS NULL OR owner_id=? ORDER BY is_default DESC,title", (user["id"],))
-            custom = [r["title"] for r in await cur.fetchall()]
-        return list(dict.fromkeys(DEFAULT_CATEGORIES + custom))
+        proc_name = "Не выбрана"
+        if payload.procedure_id:
+            pc = await db.execute("SELECT title, price FROM procedures WHERE id = ?", (payload.procedure_id,))
+            pr = await pc.fetchone()
+            if pr:
+                proc_name = f"{pr['title']} ({pr['price']} ₽)"
 
-    @app.post("/api/categories")
-    async def add_category(payload: dict, user=Depends(active_user)):
-        title = str(payload.get("title", "")).strip()[:100]
-        if len(title) < 2: raise HTTPException(400, "Category name is too short")
-        async with db_connection() as db:
-            await db.execute("INSERT INTO categories(owner_id,title) VALUES(?,?)", (user["id"], title)); await db.commit()
-        return {"ok": True}
+        links = build_messenger_links(payload.phone, payload.telegram_username, payload.full_name)
+        admin_text = (
+            f"🆕 <b>Новая заявка / регистрация клиента #{client_id}</b>\n"
+            f"👤 Клиент: <b>{payload.full_name}</b>\n"
+            f"📞 Телефон: <code>{links['phone_normalized'] or payload.phone}</code>\n"
+            f"💇‍♀️ Мастер: <b>{master_name}</b>\n"
+            f"💅 Услуга: <b>{proc_name}</b>\n"
+            f"📅 Дата/время: {payload.appointment_date or '—'} {payload.appointment_time or ''}"
+            f"{promo_msg}\n"
+            f"📝 Комментарий: {payload.notes or '—'}"
+        )
+        await notify_admin_bot(request, admin_text)
 
-    @app.get("/api/clients")
-    async def clients(user=Depends(active_user)):
-        async with db_connection() as db:
-            cur = await db.execute("SELECT id,name,phone,notes,created_at FROM clients WHERE owner_id=? ORDER BY name", (user["id"],))
-            return [dict(r) for r in await cur.fetchall()]
+        return {
+            "status": "ok",
+            "id": client_id,
+            "discount_percent": applied_discount,
+            "message": "Данные успешно отправлены и сохранены! Администратор уже получил уведомление.",
+        }
+    finally:
+        await db.close()
 
-    @app.post("/api/clients")
-    async def create_client(payload: ClientIn, user=Depends(active_user)):
-        async with db_connection() as db:
-            cur = await db.execute("INSERT INTO clients(owner_id,name,phone,notes) VALUES(?,?,?,?)", (user["id"], payload.name.strip(), payload.phone.strip(), payload.notes.strip())); await db.commit()
-            return {"id": cur.lastrowid, "ok": True}
 
-    @app.put("/api/clients/{client_id}")
-    async def update_client(client_id: int, payload: ClientIn, user=Depends(active_user)):
-        async with db_connection() as db:
-            cur = await db.execute("UPDATE clients SET name=?,phone=?,notes=? WHERE id=? AND owner_id=?", (payload.name.strip(), payload.phone.strip(), payload.notes.strip(), client_id, user["id"])); await db.commit()
-            if not cur.rowcount: raise HTTPException(404, "Client not found")
-        return {"ok": True}
+@router.post("/public/support")
+async def submit_support_ticket(payload: SupportIn, request: Request):
+    db = await get_db()
+    try:
+        cur = await db.execute(
+            "INSERT INTO support_tickets (telegram_id, sender_name, contact, message) VALUES (?, ?, ?, ?)",
+            (
+                payload.telegram_id,
+                payload.sender_name.strip(),
+                payload.contact.strip(),
+                payload.message.strip(),
+            ),
+        )
+        ticket_id = cur.lastrowid
+        await db.commit()
 
-    @app.delete("/api/clients/{client_id}")
-    async def delete_client(client_id: int, user=Depends(active_user)):
-        async with db_connection() as db:
-            cur = await db.execute("DELETE FROM clients WHERE id=? AND owner_id=?", (client_id, user["id"])); await db.commit()
-            if not cur.rowcount: raise HTTPException(404, "Client not found")
-        return {"ok": True}
+        admin_text = (
+            f"🆘 <b>Новое обращение в поддержку #{ticket_id}</b>\n"
+            f"👤 От: <b>{payload.sender_name}</b>\n"
+            f"📱 Контакт / TG ID: <code>{payload.contact or payload.telegram_id or 'не указан'}</code>\n"
+            f"💬 Сообщение:\n{payload.message}"
+        )
+        await notify_admin_bot(request, admin_text)
+        return {"status": "ok", "ticket_id": ticket_id, "message": "Обращение отправлено администратору!"}
+    finally:
+        await db.close()
 
-    @app.get("/api/services")
-    async def services(user=Depends(active_user)):
-        async with db_connection() as db:
-            cur = await db.execute("SELECT id,title,category,price,duration FROM services WHERE owner_id=? AND active=1 ORDER BY title", (user["id"],))
-            return [dict(r) for r in await cur.fetchall()]
 
-    @app.post("/api/services")
-    async def create_service(payload: ServiceIn, user=Depends(active_user)):
-        async with db_connection() as db:
-            cur = await db.execute("INSERT INTO services(owner_id,title,category,price,duration) VALUES(?,?,?,?,?)", (user["id"], payload.title.strip(), payload.category, payload.price, payload.duration)); await db.commit()
-            return {"id": cur.lastrowid, "ok": True}
+@router.get("/admin/dashboard")
+async def get_admin_dashboard(admin_uid: int = Depends(require_admin)):
+    db = await get_db()
+    try:
+        c_cur = await db.execute(
+            """
+            SELECT c.*,
+                   m.name AS master_name,
+                   p.title AS procedure_title,
+                   p.price AS procedure_price
+            FROM clients c
+            LEFT JOIN masters m ON c.master_id = m.id
+            LEFT JOIN procedures p ON c.procedure_id = p.id
+            ORDER BY c.id DESC
+            """
+        )
+        clients = []
+        for row in await c_cur.fetchall():
+            item = dict(row)
+            item["messenger_links"] = build_messenger_links(
+                item.get("phone", ""),
+                item.get("telegram_username", ""),
+                item.get("full_name", ""),
+            )
+            clients.append(item)
 
-    @app.get("/api/appointments")
-    async def appointments(user=Depends(active_user)):
-        async with db_connection() as db:
-            cur = await db.execute("SELECT a.id,a.client_id,c.name client_name,a.service_id,s.title service_title,a.starts_at,a.ends_at,a.status,a.notes FROM appointments a JOIN clients c ON c.id=a.client_id LEFT JOIN services s ON s.id=a.service_id WHERE a.owner_id=? ORDER BY a.starts_at DESC LIMIT 300", (user["id"],))
-            return [dict(r) for r in await cur.fetchall()]
+        m_cur = await db.execute("SELECT * FROM masters ORDER BY id ASC")
+        masters = [dict(r) for r in await m_cur.fetchall()]
 
-    @app.post("/api/appointments")
-    async def create_appointment(payload: AppointmentIn, user=Depends(active_user)):
-        try:
-            start = datetime.fromisoformat(payload.starts_at); end = datetime.fromisoformat(payload.ends_at)
-        except ValueError: raise HTTPException(400, "Use ISO date/time")
-        if end <= start: raise HTTPException(400, "End must be after start")
-        async with db_connection() as db:
-            cur = await db.execute("SELECT id FROM clients WHERE id=? AND owner_id=?", (payload.client_id, user["id"]))
-            if not await cur.fetchone(): raise HTTPException(404, "Client not found")
-            if payload.service_id:
-                cur = await db.execute("SELECT id FROM services WHERE id=? AND owner_id=?", (payload.service_id, user["id"]))
-                if not await cur.fetchone(): raise HTTPException(404, "Service not found")
-            cur = await db.execute("SELECT id FROM appointments WHERE owner_id=? AND status='booked' AND starts_at < ? AND ends_at > ?", (user["id"], payload.ends_at, payload.starts_at))
-            if await cur.fetchone(): raise HTTPException(409, "This time overlaps another appointment")
-            cur = await db.execute("INSERT INTO appointments(owner_id,client_id,service_id,starts_at,ends_at,notes) VALUES(?,?,?,?,?,?)", (user["id"], payload.client_id, payload.service_id, payload.starts_at, payload.ends_at, payload.notes)); await db.commit()
-            return {"id": cur.lastrowid, "ok": True}
+        p_cur = await db.execute("SELECT * FROM procedures ORDER BY category ASC, id DESC")
+        procedures = [dict(r) for r in await p_cur.fetchall()]
 
-    @app.patch("/api/appointments/{appointment_id}/cancel")
-    async def cancel_appointment(appointment_id: int, user=Depends(active_user)):
-        async with db_connection() as db:
-            cur = await db.execute("UPDATE appointments SET status='cancelled' WHERE id=? AND owner_id=?", (appointment_id, user["id"])); await db.commit()
-            if not cur.rowcount: raise HTTPException(404, "Appointment not found")
-        return {"ok": True}
+        s_cur = await db.execute("SELECT * FROM support_tickets ORDER BY id DESC LIMIT 50")
+        tickets = [dict(r) for r in await s_cur.fetchall()]
 
-    @app.post("/api/tickets")
-    async def ticket(payload: TicketIn, user=Depends(active_user)):
-        async with db_connection() as db:
-            await db.execute("INSERT INTO tickets(owner_id,message) VALUES(?,?)", (user["id"], payload.message)); await db.commit()
-        return {"ok": True}
+        r_cur = await db.execute(
+            """
+            SELECT r.*, u.full_name AS inviter_name, u.username AS inviter_username
+            FROM referral_usages r
+            LEFT JOIN users u ON r.inviter_telegram_id = u.telegram_id
+            ORDER BY r.id DESC LIMIT 50
+            """
+        )
+        referrals = [dict(r) for r in await r_cur.fetchall()]
 
-    @app.post("/api/beta-feedback")
-    async def beta(payload: BetaIn, user=Depends(active_user)):
-        async with db_connection() as db:
-            await db.execute("INSERT INTO beta_feedback(owner_id,payload) VALUES(?,?)", (user["id"], json.dumps(payload.payload, ensure_ascii=False))); await db.commit()
-        return {"ok": True}
+        return {
+            "admin_id": admin_uid,
+            "clients": clients,
+            "masters": masters,
+            "procedures": procedures,
+            "tickets": tickets,
+            "referrals": referrals,
+        }
+    finally:
+        await db.close()
 
-    @app.get("/api/admin/beta-feedback")
-    async def admin_beta_feedback(limit: int = 100, user=Depends(current_user)):
-        if user["telegram_id"] not in settings.admin_ids: raise HTTPException(403, "Forbidden")
-        limit = max(1, min(limit, 500))
-        async with db_connection() as db:
-            cur = await db.execute("SELECT b.id,b.payload,b.created_at,u.telegram_id,u.username,u.full_name FROM beta_feedback b JOIN users u ON u.id=b.owner_id ORDER BY b.id DESC LIMIT ?", (limit,))
-            rows = await cur.fetchall()
-        return [{"id": r["id"], "payload": json.loads(r["payload"]), "created_at": r["created_at"], "telegram_id": r["telegram_id"], "username": r["username"], "full_name": r["full_name"]} for r in rows]
 
-    @app.get("/api/admin/overview")
-    async def admin_overview(user=Depends(current_user)):
-        if user["telegram_id"] not in settings.admin_ids: raise HTTPException(403, "Forbidden")
-        async with db_connection() as db:
-            result = {}
-            for table in ("users", "clients", "services", "appointments", "payments", "tickets", "beta_feedback"):
-                cur = await db.execute(f"SELECT COUNT(*) n FROM {table}"); result[table] = (await cur.fetchone())["n"]
-        return result
+@router.post("/admin/clients")
+async def admin_create_client(payload: ClientIn, admin_uid: int = Depends(require_admin)):
+    db = await get_db()
+    try:
+        applied_discount = payload.discount_percent or 0
+        if payload.promo_code_used.strip():
+            promo_res = await apply_promo_code(
+                payload.promo_code_used,
+                invitee_telegram_id=payload.telegram_id,
+                invitee_phone=payload.phone,
+            )
+            if promo_res.get("valid"):
+                applied_discount = max(applied_discount, int(promo_res.get("invitee_discount", 0)))
 
-    @app.post("/api/redeem")
-    async def redeem_promo(payload: dict, user=Depends(current_user)):
-        code = str(payload.get("code", "")).strip().upper()
-        if not code: raise HTTPException(400, "Введите промокод")
-        async with db_connection() as db:
-            cur = await db.execute("SELECT * FROM promo_codes WHERE code=? AND active=1", (code,)); promo = await cur.fetchone()
-            if not promo or promo["uses"] >= promo["max_uses"]: raise HTTPException(404, "Промокод недействителен или лимит исчерпан")
-            try:
-                await db.execute("INSERT INTO promo_redemptions(promo_id,user_id) VALUES(?,?)", (promo["id"], user["id"]))
-            except Exception: raise HTTPException(409, "Вы уже использовали этот промокод")
-            await db.execute("UPDATE promo_codes SET uses=uses+1 WHERE id=?", (promo["id"],))
-            if promo["months"]:
-                await db.execute("UPDATE users SET subscription_until=CASE WHEN subscription_until IS NOT NULL AND subscription_until>datetime('now') THEN datetime(subscription_until, ?) ELSE datetime('now', ?) END WHERE id=?", (f"+{promo['months']} months", f"+{promo['months']} months", user["id"]))
-            elif promo["bonus_days"]:
-                await db.execute("UPDATE users SET subscription_until=CASE WHEN subscription_until IS NOT NULL AND subscription_until>datetime('now') THEN datetime(subscription_until, ?) ELSE datetime('now', ?) END WHERE id=?", (f"+{promo['bonus_days']} days", f"+{promo['bonus_days']} days", user["id"]))
-            await db.commit()
-        return {"ok":True,"message":"Промокод активирован"}
+        cur = await db.execute(
+            """
+            INSERT INTO clients (
+                telegram_id, full_name, phone, telegram_username,
+                master_id, procedure_id, appointment_date, appointment_time,
+                promo_code_used, discount_percent, notes, status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payload.telegram_id,
+                payload.full_name.strip(),
+                payload.phone.strip(),
+                payload.telegram_username.strip().lstrip("@"),
+                payload.master_id,
+                payload.procedure_id,
+                payload.appointment_date.strip(),
+                payload.appointment_time.strip(),
+                payload.promo_code_used.strip().upper(),
+                applied_discount,
+                payload.notes.strip(),
+                payload.status or "confirmed",
+            ),
+        )
+        await db.commit()
+        return {"status": "ok", "id": cur.lastrowid}
+    finally:
+        await db.close()
 
-    @app.post("/api/admin/promocodes")
-    async def create_promo(payload: dict, user=Depends(current_user)):
-        if user["telegram_id"] not in settings.admin_ids: raise HTTPException(403, "Forbidden")
-        code = str(payload.get("code", "")).strip().upper()
-        months = int(payload.get("months", 0)); days = int(payload.get("bonus_days", 0)); max_uses = int(payload.get("max_uses", 1))
-        if len(code)<3 or len(code)>40 or months<0 or days<0 or (months==0 and days==0) or max_uses<1: raise HTTPException(400, "Некорректные параметры промокода")
-        async with db_connection() as db:
-            try: await db.execute("INSERT INTO promo_codes(code,months,bonus_days,max_uses) VALUES(?,?,?,?)", (code,months,days,max_uses)); await db.commit()
-            except Exception: raise HTTPException(409, "Такой промокод уже существует")
-        return {"ok":True}
 
-    @app.post("/api/admin/users/{target_id}/gift")
-    async def gift_subscription(target_id: int, payload: dict, user=Depends(current_user)):
-        if user["telegram_id"] not in settings.admin_ids: raise HTTPException(403, "Forbidden")
-        days = int(payload.get("days", 0))
-        if days<1 or days>3650: raise HTTPException(400, "Количество дней должно быть от 1 до 3650")
-        async with db_connection() as db:
-            cur = await db.execute("UPDATE users SET subscription_until=CASE WHEN subscription_until IS NOT NULL AND subscription_until>datetime('now') THEN datetime(subscription_until, ?) ELSE datetime('now', ?) END WHERE id=?", (f"+{days} days",f"+{days} days",target_id)); await db.commit()
-            if not cur.rowcount: raise HTTPException(404, "User not found")
-        return {"ok":True}
+@router.put("/admin/clients/{client_id}")
+async def admin_update_client(client_id: int, payload: ClientIn, admin_uid: int = Depends(require_admin)):
+    db = await get_db()
+    try:
+        cur = await db.execute("SELECT id FROM clients WHERE id = ?", (client_id,))
+        if not await cur.fetchone():
+            raise HTTPException(status_code=404, detail="Клиент не найден")
 
-    @app.get("/api/admin/tickets")
-    async def admin_tickets(user=Depends(current_user)):
-        if user["telegram_id"] not in settings.admin_ids: raise HTTPException(403, "Forbidden")
-        async with db_connection() as db:
-            cur = await db.execute("SELECT t.id,t.owner_id,u.telegram_id,t.message,t.status,t.created_at FROM tickets t JOIN users u ON u.id=t.owner_id ORDER BY t.id DESC LIMIT 300")
-            return [dict(r) for r in await cur.fetchall()]
+        await db.execute(
+            """
+            UPDATE clients
+            SET full_name = ?,
+                phone = ?,
+                telegram_username = ?,
+                master_id = ?,
+                procedure_id = ?,
+                appointment_date = ?,
+                appointment_time = ?,
+                promo_code_used = ?,
+                discount_percent = ?,
+                notes = ?,
+                status = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (
+                payload.full_name.strip(),
+                payload.phone.strip(),
+                payload.telegram_username.strip().lstrip("@"),
+                payload.master_id,
+                payload.procedure_id,
+                payload.appointment_date.strip(),
+                payload.appointment_time.strip(),
+                payload.promo_code_used.strip().upper(),
+                payload.discount_percent,
+                payload.notes.strip(),
+                payload.status or "confirmed",
+                client_id,
+            ),
+        )
+        await db.commit()
+        return {"status": "ok"}
+    finally:
+        await db.close()
 
-    @app.get("/api/admin/users")
-    async def admin_users(user=Depends(current_user)):
-        if user["telegram_id"] not in settings.admin_ids: raise HTTPException(403, "Forbidden")
-        async with db_connection() as db:
-            cur = await db.execute("SELECT id,telegram_id,username,full_name,created_at,subscription_until,is_blocked FROM users ORDER BY id DESC LIMIT 500")
-            return [dict(r) for r in await cur.fetchall()]
 
-    @app.get("/api/analytics")
-    async def analytics(user=Depends(active_user)):
-        async with db_connection() as db:
-            cur = await db.execute("SELECT COUNT(*) n FROM appointments WHERE owner_id=? AND status='booked' AND starts_at>=datetime('now','-30 days')", (user["id"],)); appointments_count = (await cur.fetchone())["n"]
-            cur = await db.execute("SELECT COUNT(*) n FROM clients WHERE owner_id=?", (user["id"],)); clients_count = (await cur.fetchone())["n"]
-            cur = await db.execute("SELECT COUNT(*) n FROM services WHERE owner_id=? AND active=1", (user["id"],)); services_count = (await cur.fetchone())["n"]
-            cur = await db.execute("SELECT COALESCE(SUM(s.price),0) total FROM appointments a LEFT JOIN services s ON s.id=a.service_id WHERE a.owner_id=? AND a.status='booked' AND a.starts_at>=datetime('now','-30 days')", (user["id"],)); revenue_estimate = (await cur.fetchone())["total"]
-        return {"period_days":30,"appointments":appointments_count,"clients":clients_count,"active_services":services_count,"estimated_revenue":revenue_estimate,"note":"Оценка по стоимости услуг в активных записях, не является бухгалтерской выручкой."}
+@router.delete("/admin/clients/{client_id}")
+async def admin_delete_client(client_id: int, admin_uid: int = Depends(require_admin)):
+    db = await get_db()
+    try:
+        await db.execute("DELETE FROM clients WHERE id = ?", (client_id,))
+        await db.commit()
+        return {"status": "ok"}
+    finally:
+        await db.close()
 
-    @app.post("/api/ai-analysis")
-    async def ai_analysis(user=Depends(active_user)):
-        if not settings.groq_api_key:
-            raise HTTPException(503, "ИИ-аналитика не настроена: добавьте GROQ_API_KEY в Environment")
-        async with db_connection() as db:
-            cur = await db.execute("SELECT COUNT(*) n FROM appointments WHERE owner_id=? AND status='booked' AND starts_at>=datetime('now','-30 days')", (user["id"],)); appt = (await cur.fetchone())["n"]
-            cur = await db.execute("SELECT COUNT(*) n FROM clients WHERE owner_id=?", (user["id"],)); clients_total = (await cur.fetchone())["n"]
-            cur = await db.execute("SELECT COALESCE(SUM(s.price),0) total FROM appointments a LEFT JOIN services s ON s.id=a.service_id WHERE a.owner_id=? AND a.status='booked' AND a.starts_at>=datetime('now','-30 days')", (user["id"],)); revenue = (await cur.fetchone())["total"]
-            cur = await db.execute("SELECT s.title,COUNT(*) n FROM appointments a JOIN services s ON s.id=a.service_id WHERE a.owner_id=? AND a.status='booked' AND a.starts_at>=datetime('now','-30 days') GROUP BY s.id ORDER BY n DESC LIMIT 5", (user["id"],)); popular = [dict(r) for r in await cur.fetchall()]
-        summary = {"period_days":30,"appointments":appt,"clients":clients_total,"estimated_service_value":revenue,"popular_services":popular}
-        prompt = "Проанализируй обезличенную статистику бьюти-мастера. Не выдумывай данные. Дай 3 коротких вывода и 2 практические рекомендации на русском. Если данных мало, прямо скажи. Статистика JSON: " + json.dumps(summary, ensure_ascii=False)
-        try:
-            async with httpx.AsyncClient(timeout=35) as client:
-                response = await client.post("https://api.groq.com/openai/v1/chat/completions", headers={"Authorization":f"Bearer {settings.groq_api_key}","Content-Type":"application/json"}, json={"model":settings.groq_model,"messages":[{"role":"user","content":prompt}],"temperature":0.2,"max_tokens":250})
-                response.raise_for_status()
-                result = response.json()["choices"][0]["message"]["content"]
-            return {"model":settings.groq_model,"analysis":result,"source":"aggregated statistics only"}
-        except Exception:
-            log.exception("Groq analytics request failed user_id=%s", user["id"])
-            raise HTTPException(502, "ИИ-анализ временно недоступен. Ошибка записана в лог.")
 
-    return app
+@router.post("/admin/procedures")
+async def admin_create_procedure(payload: ProcedureIn, admin_uid: int = Depends(require_admin)):
+    db = await get_db()
+    try:
+        cur = await db.execute(
+            "INSERT INTO procedures (title, category, duration_min, price, description, is_active) VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                payload.title.strip(),
+                payload.category.strip() or "Основные услуги",
+                payload.duration_min,
+                payload.price,
+                payload.description.strip(),
+                payload.is_active,
+            ),
+        )
+        await db.commit()
+        return {"status": "ok", "id": cur.lastrowid}
+    finally:
+        await db.close()
+
+
+@router.put("/admin/procedures/{proc_id}")
+async def admin_update_procedure(proc_id: int, payload: ProcedureIn, admin_uid: int = Depends(require_admin)):
+    db = await get_db()
+    try:
+        cur = await db.execute("SELECT id FROM procedures WHERE id = ?", (proc_id,))
+        if not await cur.fetchone():
+            raise HTTPException(status_code=404, detail="Процедура не найдена")
+
+        await db.execute(
+            "UPDATE procedures SET title = ?, category = ?, duration_min = ?, price = ?, description = ?, is_active = ? WHERE id = ?",
+            (
+                payload.title.strip(),
+                payload.category.strip() or "Основные услуги",
+                payload.duration_min,
+                payload.price,
+                payload.description.strip(),
+                payload.is_active,
+                proc_id,
+            ),
+        )
+        await db.commit()
+        return {"status": "ok"}
+    finally:
+        await db.close()
+
+
+@router.delete("/admin/procedures/{proc_id}")
+async def admin_delete_procedure(proc_id: int, admin_uid: int = Depends(require_admin)):
+    db = await get_db()
+    try:
+        await db.execute("DELETE FROM procedures WHERE id = ?", (proc_id,))
+        await db.commit()
+        return {"status": "ok"}
+    finally:
+        await db.close()
+
+
+@router.post("/admin/masters")
+async def admin_create_master(payload: MasterIn, admin_uid: int = Depends(require_admin)):
+    db = await get_db()
+    try:
+        cur = await db.execute(
+            "INSERT INTO masters (name, specialty, phone, work_schedule, is_active) VALUES (?, ?, ?, ?, ?)",
+            (
+                payload.name.strip(),
+                payload.specialty.strip(),
+                payload.phone.strip(),
+                payload.work_schedule.strip(),
+                payload.is_active,
+            ),
+        )
+        await db.commit()
+        return {"status": "ok", "id": cur.lastrowid}
+    finally:
+        await db.close()
+
+
+@router.put("/admin/masters/{master_id}")
+async def admin_update_master(master_id: int, payload: MasterIn, admin_uid: int = Depends(require_admin)):
+    db = await get_db()
+    try:
+        await db.execute(
+            "UPDATE masters SET name = ?, specialty = ?, phone = ?, work_schedule = ?, is_active = ? WHERE id = ?",
+            (
+                payload.name.strip(),
+                payload.specialty.strip(),
+                payload.phone.strip(),
+                payload.work_schedule.strip(),
+                payload.is_active,
+                master_id,
+            ),
+        )
+        await db.commit()
+        return {"status": "ok"}
+    finally:
+        await db.close()
+
+
+@router.delete("/admin/masters/{master_id}")
+async def admin_delete_master(master_id: int, admin_uid: int = Depends(require_admin)):
+    db = await get_db()
+    try:
+        await db.execute("DELETE FROM masters WHERE id = ?", (master_id,))
+        await db.commit()
+        return {"status": "ok"}
+    finally:
+        await db.close()
+
+
+@router.post("/admin/backup")
+async def admin_trigger_backup(request: Request, admin_uid: int = Depends(require_admin)):
+    bot = getattr(request.app.state, "bot", None)
+    path = await run_backup_and_send_to_main_admin(bot, reason=f"Ручной бэкап (админ {admin_uid})")
+    return {"status": "ok", "backup_path": path, "message": "Бэкап создан и отправлен главному админу в бот."}

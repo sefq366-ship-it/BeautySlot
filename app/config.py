@@ -1,22 +1,42 @@
-import json
 import os
-from dataclasses import dataclass, field
+from typing import List
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
-@dataclass(frozen=True)
-class Settings:
-    bot_token: str = os.getenv("BOT_TOKEN", "").strip()
-    bot_username: str = os.getenv("BOT_USERNAME", "BeautySlotRobot").strip().lstrip("@")
-    webapp_url: str = os.getenv("WEBAPP_URL", "").strip()
-    admin_ids: tuple = tuple(int(x.strip()) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit())
-    db_path: str = os.getenv("DB_PATH", "data/beautyslot.db")
-    backup_dir: str = os.getenv("BACKUP_DIR", "backups")
-    port: int = int(os.getenv("PORT", "8080"))
-    trial_enabled: bool = os.getenv("TRIAL_ENABLED", "true").lower() == "true"
-    trial_days: int = max(0, int(os.getenv("TRIAL_DAYS", "7")))
-    referral_bonus_days: int = max(0, int(os.getenv("REFERRAL_BONUS_DAYS", "7")))
-    prices: dict = field(default_factory=lambda: json.loads(os.getenv("SUBSCRIPTION_PRICES_JSON", '{"1":100,"3":270,"6":500,"12":900}')) )
-    log_level: str = os.getenv("LOG_LEVEL", "INFO")
-    groq_api_key: str = os.getenv("GROQ_API_KEY", "").strip()
-    groq_model: str = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b").strip()
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    BOT_TOKEN: str = ""
+    ADMIN_IDS: str = ""
+    MAIN_ADMIN_ID: int = 0
+    WEBAPP_URL: str = "http://localhost:8000"
+    HOST: str = "0.0.0.0"
+    PORT: int = 8000
+    DB_PATH: str = "data/beautyslot.db"
+    BACKUP_DIR: str = "backups"
+    BACKUP_INTERVAL_HOURS: int = 6
+    REFERRAL_INVITER_DISCOUNT: int = 15
+    REFERRAL_INVITEE_DISCOUNT: int = 10
+
+    @property
+    def admin_id_list(self) -> List[int]:
+        ids: List[int] = []
+        for raw in self.ADMIN_IDS.split(","):
+            raw = raw.strip()
+            if raw.isdigit():
+                ids.append(int(raw))
+        if self.MAIN_ADMIN_ID and self.MAIN_ADMIN_ID not in ids:
+            ids.insert(0, self.MAIN_ADMIN_ID)
+        return ids
+
+    @property
+    def primary_admin_id(self) -> int:
+        if self.MAIN_ADMIN_ID:
+            return self.MAIN_ADMIN_ID
+        ids = self.admin_id_list
+        return ids[0] if ids else 0
+
 
 settings = Settings()
+os.makedirs(os.path.dirname(settings.DB_PATH) or ".", exist_ok=True)
+os.makedirs(settings.BACKUP_DIR, exist_ok=True)

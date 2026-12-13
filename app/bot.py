@@ -1,108 +1,210 @@
-from contextlib import asynccontextmanager
-import logging
-from aiogram import Router, F
-from aiogram.filters import CommandStart, Command
-from aiogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, LabeledPrice, PreCheckoutQuery, WebAppInfo
+from aiogram import Bot, Dispatcher, F, Router
+from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import (
+    BotCommand,
+    BotCommandScopeAllPrivateChats,
+    BotCommandScopeChat,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    Message,
+    ReplyKeyboardMarkup,
+    WebAppInfo,
+)
+from app.auth import is_admin_user
 from app.config import settings
-from app.db import connect
-from app.services import extend_subscription
+from app.services import apply_promo_code, ensure_user_profile, run_backup_and_send_to_main_admin
 
-
-@asynccontextmanager
-async def db_connection():
-    db = await connect()
-    try:
-        yield db
-    finally:
-        await db.close()
-
-log = logging.getLogger("beautyslot.bot")
 router = Router()
 
-def build_router():
-    return router
 
-def app_keyboard():
-    if not settings.webapp_url: return None
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Открыть BeautySlot", web_app=WebAppInfo(url=settings.webapp_url))]])
+class ReferralStates(StatesGroup):
+    waiting_promo = State()
 
-@router.message(CommandStart())
-async def start(message: Message):
-    try:
-        args = (message.text or "").split(maxsplit=1)
-        if len(args) > 1 and args[1].startswith("ref_") and args[1][4:].isdigit():
-            ref_id = int(args[1][4:])
-        else: ref_id = None
-        async with db_connection() as db:
-            cur = await db.execute("SELECT id FROM users WHERE telegram_id=?", (message.from_user.id,)); row = await cur.fetchone()
-            if not row:
-                cur = await db.execute("INSERT INTO users(telegram_id,username,full_name,referred_by) VALUES(?,?,?,?)", (message.from_user.id, message.from_user.username, message.from_user.full_name, ref_id))
-                uid = cur.lastrowid
-                if settings.trial_enabled and settings.trial_days:
-                    await db.execute("UPDATE users SET trial_used=1,subscription_until=datetime('now',?) WHERE id=?", (f"+{settings.trial_days} days", uid))
-                await db.commit()
-        await message.answer("Добро пожаловать в <b>BeautySlot</b>! Управляйте клиентами, услугами и записями в одном месте.", reply_markup=app_keyboard())
-    except Exception:
-        log.exception("/start failed telegram_id=%s", message.from_user.id)
-        await message.answer("Не удалось выполнить запуск. Попробуйте позже.")
 
-@router.message(Command("help"))
-async def help_cmd(message: Message):
-    await message.answer("Команды:\n/start — открыть BeautySlot\n/plans — тарифы\n/paysupport — помощь по оплате")
+class SupportStates(StatesGroup):
+    waiting_message = State()
 
-@router.message(Command("paysupport"))
-async def paysupport(message: Message):
-    await message.answer("По вопросам оплаты напишите в службу поддержки BeautySlot. Укажите дату платежа и проблему. Не отправляйте данные банковских карт.")
 
-@router.message(Command("plans"))
-async def plans(message: Message):
-    if not settings.prices:
-        await message.answer("Тарифы временно недоступны."); return
-    rows = []
-    for months, amount in settings.prices.items():
-        rows.append([InlineKeyboardButton(text=f"{months} мес. — {amount} ⭐", callback_data=f"buy:{months}")])
-    await message.answer("Выберите подписку. Оплата производится Telegram Stars.", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+def get_main_keyboard(user_id: int) -> ReplyKeyboardMarkup:
+    base_url = settings.WEBAPP_URL.rstrip("/")
+    rows = [
+        [
+            KeyboardButton(
+                text="📱 Открыть приложение",
+                web_app=WebAppInfo(url=f"{base_url}/"),
+            )
+        ],
+        [
+            KeyboardButton(text="🎁 Реферальный промокод"),
+            KeyboardButton(text="🆘 Поддержка"),
+        ],
+    ]
+    if is_admin_user(user_id):
+        rows.append(
+            [
+                KeyboardButton(
+                    text="🛠 Админ-панель",
+                    web_app=WebAppInfo(url=f"{base_url}/?tab=admin&admin_id={user_id}"),
+                ),
+                KeyboardButton(text="🗄 Бэкап БД"),
+            ]
+        )
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
 
-@router.callback_query(F.data.startswith("buy:"))
-async def buy(callback):
-    try:
-        months = int(callback.data.split(":")[1])
-        amount = int(settings.prices[str(months)])
-        await callback.message.answer_invoice(title=f"BeautySlot — {months} мес.", description=f"Подписка BeautySlot на {months} месяцев", payload=f"beautyslot:{callback.from_user.id}:{months}", currency="XTR", prices=[LabeledPrice(label=f"Подписка на {months} месяцев", amount=amount)])
-        await callback.answer()
-    except Exception:
-        log.exception("Invoice creation failed telegram_id=%s", callback.from_user.id)
-        await callback.answer("Не удалось создать счёт", show_alert=True)
 
-@router.pre_checkout_query()
-async def pre_checkout(query: PreCheckoutQuery):
-    await query.answer(ok=query.invoice_payload.startswith(f"beautyslot:{query.from_user.id}:"), error_message="Некорректный счёт")
+def get_admin_inline_keyboard(user_id: int) -> InlineKeyboardMarkup:
+    base_url = settings.WEBAPP_URL.rstrip("/")
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🛠 Открыть Админ-панель Mini App",
+                    web_app=WebAppInfo(url=f"{base_url}/?tab=admin&admin_id={user_id}"),
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="📱 Открыть запись клиентов",
+                    web_app=WebAppInfo(url=f"{base_url}/"),
+                )
+            ],
+        ]
+    )
 
-@router.message(F.successful_payment)
-async def successful_payment(message: Message):
-    payment = message.successful_payment
-    try:
-        parts = payment.invoice_payload.split(":")
-        if len(parts) != 3 or parts[0] != "beautyslot" or int(parts[1]) != message.from_user.id:
-            log.error("Invalid payment payload telegram_id=%s", message.from_user.id); return
-        months = int(parts[2])
-        async with db_connection() as db:
-            cur = await db.execute("SELECT id,referred_by,referral_rewarded FROM users WHERE telegram_id=?", (message.from_user.id,)); user = await cur.fetchone()
-            if not user:
-                await message.answer("Платёж получен, но профиль не найден. Обратитесь в поддержку."); return
-            cur = await db.execute("INSERT OR IGNORE INTO payments(owner_id,telegram_charge_id,amount,currency,months) VALUES(?,?,?,?,?)", (user["id"], payment.telegram_payment_charge_id, payment.total_amount, payment.currency, months))
-            inserted = cur.rowcount > 0
-            await db.commit()
-        if inserted:
-            await extend_subscription(user["id"], months)
-            if user["referred_by"] and not user["referral_rewarded"] and settings.referral_bonus_days:
-                async with db_connection() as db:
-                    await db.execute("UPDATE users SET subscription_until=CASE WHEN subscription_until IS NOT NULL AND subscription_until>datetime('now') THEN datetime(subscription_until, ?) ELSE datetime('now', ?) END WHERE id=?", (f"+{settings.referral_bonus_days} days", f"+{settings.referral_bonus_days} days", user["referred_by"]))
-                    await db.execute("UPDATE users SET referral_rewarded=1 WHERE id=? AND referral_rewarded=0", (user["id"],)); await db.commit()
-                await extend_subscription(user["id"], settings.referral_bonus_days)
-            await message.answer("Оплата прошла успешно! Подписка активирована.")
-        else:
-            await message.answer("Этот платёж уже был обработан.")
-    except Exception:
-        log.exception("Successful payment processing failed telegram_id=%s", message.from_user.id)
-        await message.answer("Платёж получен. Если подписка не активировалась, обратитесь в /paysupport.")
+
+async def configure_bot_commands(bot: Bot) -> None:
+    await bot.set_my_commands([], scope=BotCommandScopeAllPrivateChats())
+    admin_commands = [BotCommand(command="admin", description="Открыть админ-панель")]
+    for admin_id in settings.admin_id_list:
+        try:
+            await bot.set_my_commands(admin_commands, scope=BotCommandScopeChat(chat_id=admin_id))
+        except Exception:
+            pass
+
+
+@router.message(Command("admin"))
+async def cmd_admin(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    uid = message.from_user.id
+    if not is_admin_user(uid):
+        await message.answer(
+            "⛔ У вас нет прав администратора. Используйте кнопки меню ниже.",
+            reply_markup=get_main_keyboard(uid),
+        )
+        return
+
+    await ensure_user_profile(uid, message.from_user.username or "", message.from_user.full_name or "")
+    await message.answer(
+        "🛠 <b>Панель управления BEAUTYSLOT</b>\n\n"
+        "Нажмите кнопку ниже, чтобы открыть админ-панель в Mini App (клиенты, мастера, услуги, редактирование и связь в мессенджерах).",
+        reply_markup=get_admin_inline_keyboard(uid),
+        parse_mode="HTML",
+    )
+    await message.answer("Меню администратора активировано 👇", reply_markup=get_main_keyboard(uid))
+
+
+@router.message(F.text == "🎁 Реферальный промокод")
+async def btn_referral(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    uid = message.from_user.id
+    profile = await ensure_user_profile(uid, message.from_user.username or "", message.from_user.full_name or "")
+    code = profile["referral_code"]
+    inviter_disc = settings.REFERRAL_INVITER_DISCOUNT
+    invitee_disc = settings.REFERRAL_INVITEE_DISCOUNT
+
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="🎟 Ввести промокод друга", callback_data="enter_promo")],
+        ]
+    )
+    await message.answer(
+        f"🎁 <b>Реферальная программа с промокодами</b>\n\n"
+        f"Ваш персональный промокод: <code>{code}</code>\n"
+        f"• Новый клиент получает скидку <b>{invitee_disc}%</b> при записи по вашему коду.\n"
+        f"• Вы получаете бонусную скидку <b>+{inviter_disc}%</b> за каждого приглашённого.\n\n"
+        f"📊 Приглашено друзей: <b>{profile['referrals_count']}</b>\n"
+        f"💰 Накопленная скидка: <b>{profile['discount_balance']}%</b>",
+        reply_markup=kb,
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(F.data == "enter_promo")
+async def cb_enter_promo(callback, state: FSMContext) -> None:
+    await state.set_state(ReferralStates.waiting_promo)
+    await callback.message.answer("✍️ Отправьте промокод, который дал вам друг:")
+    await callback.answer()
+
+
+@router.message(ReferralStates.waiting_promo)
+async def process_promo_input(message: Message, state: FSMContext) -> None:
+    uid = message.from_user.id
+    await ensure_user_profile(uid, message.from_user.username or "", message.from_user.full_name or "")
+    res = await apply_promo_code(message.text or "", invitee_telegram_id=uid)
+    await state.clear()
+    await message.answer(res["message"], reply_markup=get_main_keyboard(uid))
+
+
+@router.message(F.text == "🆘 Поддержка")
+async def btn_support(message: Message, state: FSMContext) -> None:
+    await state.set_state(SupportStates.waiting_message)
+    await message.answer(
+        "🆘 Напишите ваш вопрос или обращение одним сообщением — мы передадим его администратору:",
+        reply_markup=get_main_keyboard(message.from_user.id),
+    )
+
+
+@router.message(SupportStates.waiting_message)
+async def process_support_message(message: Message, state: FSMContext, bot: Bot) -> None:
+    uid = message.from_user.id
+    user_name = message.from_user.full_name or "Пользователь"
+    username = f"@{message.from_user.username}" if message.from_user.username else f"ID {uid}"
+    text = (message.text or "").strip()
+    await state.clear()
+
+    main_admin = settings.primary_admin_id
+    if main_admin:
+        try:
+            await bot.send_message(
+                chat_id=main_admin,
+                text=(
+                    f"🆘 <b>Обращение в поддержку из бота</b>\n"
+                    f"👤 От: <b>{user_name}</b> ({username})\n"
+                    f"💬 Текст:\n{text}"
+                ),
+                parse_mode="HTML",
+            )
+        except Exception as e:
+            print(f"[BOT SUPPORT FORWARD ERROR] {e}")
+
+    await message.answer("✅ Ваше обращение отправлено администратору!", reply_markup=get_main_keyboard(uid))
+
+
+@router.message(F.text == "🗄 Бэкап БД")
+async def btn_manual_backup(message: Message, bot: Bot) -> None:
+    uid = message.from_user.id
+    if not is_admin_user(uid):
+        return
+    await message.answer("⏳ Создаю резервную копию базы данных...")
+    await run_backup_and_send_to_main_admin(bot, reason=f"Ручной запрос из бота (админ {uid})")
+
+
+@router.message(~F.text.startswith("/"))
+async def handle_any_text(message: Message) -> None:
+    uid = message.from_user.id
+    await ensure_user_profile(uid, message.from_user.username or "", message.from_user.full_name or "")
+    await message.answer(
+        "👋 Добро пожаловать в <b>BEAUTYSLOT</b>!\n"
+        "Используйте кнопки меню ниже для записи, просмотра промокода или связи с поддержкой.",
+        reply_markup=get_main_keyboard(uid),
+        parse_mode="HTML",
+    )
+
+
+def create_dispatcher() -> Dispatcher:
+    dp = Dispatcher()
+    dp.include_router(router)
+    return dp

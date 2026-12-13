@@ -1,63 +1,89 @@
 import asyncio
-import logging
-import os
-import sys
 from contextlib import asynccontextmanager
-
-from aiogram import Bot, Dispatcher
-from aiogram.client.default import DefaultBotProperties
-from aiogram.enums import ParseMode
-from dotenv import load_dotenv
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from aiogram import Bot
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
 import uvicorn
-load_dotenv()
 
+from app.api import router as api_router
+from app.bot import configure_bot_commands, create_dispatcher
 from app.config import settings
 from app.db import init_db
-from app.bot import build_router
-from app.api import build_api
-from app.services import backup_loop
+from app.services import run_backup_and_send_to_main_admin
 
-logging.basicConfig(
-    level=getattr(logging, settings.log_level.upper(), logging.INFO),
-    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
-    handlers=[logging.StreamHandler(sys.stdout)], force=True,
-)
-log = logging.getLogger("beautyslot")
 
-async def run():
+@asynccontextmanager
+async def lifespan(app: FastAPI):
     await init_db()
-    bot = Bot(settings.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML)) if settings.bot_token else None
-    dp = Dispatcher()
+
+    bot = Bot(token=settings.BOT_TOKEN) if settings.BOT_TOKEN else None
+    dp = create_dispatcher()
+    app.state.bot = bot
+
+    scheduler = AsyncIOScheduler()
     if bot:
-        dp.include_router(build_router())
-    api = build_api(bot)
-    api.mount("/", StaticFiles(directory="static", html=True), name="static")
-    server = uvicorn.Server(uvicorn.Config(api, host="0.0.0.0", port=settings.port, log_level=settings.log_level.lower()))
-    tasks = [asyncio.create_task(server.serve(), name="fastapi")]
+        scheduler.add_job(
+            run_backup_and_send_to_main_admin,
+            "interval",
+            hours=settings.BACKUP_INTERVAL_HOURS,
+            args=[bot, f"Автоматический бэкап каждые {settings.BACKUP_INTERVAL_HOURS} ч."],
+            id="db_backup_job",
+            replace_existing=True,
+        )
+        scheduler.start()
+
+    polling_task = None
     if bot:
-        tasks.append(asyncio.create_task(dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types()), name="telegram-polling"))
-    else:
-        log.warning("BOT_TOKEN is empty: web application starts without Telegram bot")
-    tasks.append(asyncio.create_task(backup_loop(), name="backup-loop"))
-    log.info("BeautySlot started; port=%s", settings.port)
+        await configure_bot_commands(bot)
+        await bot.delete_webhook(drop_pending_updates=True)
+        polling_task = asyncio.create_task(dp.start_polling(bot))
+
     try:
-        await asyncio.gather(*tasks)
-    except Exception:
-        log.exception("Fatal application error")
-        raise
+        yield
     finally:
-        for task in tasks:
-            task.cancel()
+        if scheduler.running:
+            scheduler.shutdown(wait=False)
+        if polling_task:
+            polling_task.cancel()
+            try:
+                await polling_task
+            except asyncio.CancelledError:
+                pass
         if bot:
             await bot.session.close()
 
+
+app = FastAPI(title="BEAUTYSLOT MVP", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(api_router)
+app.mount("/static", StaticFiles(directory="static"), name="static")
+
+
+@app.get("/")
+async def serve_index():
+    return FileResponse("static/index.html")
+
+
+@app.get("/privacy")
+async def serve_privacy():
+    return FileResponse("static/privacy.html")
+
+
+@app.get("/terms")
+async def serve_terms():
+    return FileResponse("static/terms.html")
+
+
 if __name__ == "__main__":
-    try:
-        asyncio.run(run())
-    except KeyboardInterrupt:
-        log.info("BeautySlot stopped")
-    except Exception:
-        log.critical("Application terminated", exc_info=True)
-        raise
+    uvicorn.run("main:app", host=settings.HOST, port=settings.PORT, reload=False)

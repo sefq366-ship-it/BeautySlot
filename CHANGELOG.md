@@ -1,10 +1,8 @@
 # Changelog
 
-## 1.0.0
-- Initial reconstructed BeautySlot project package.
-- Telegram bot, FastAPI API and Telegram Mini App.
-- SQLite schema, tenant-scoped CRUD, appointment overlap checks.
-- Telegram Stars subscription invoices and trial/referral foundations.
-- Error logging, health endpoint and periodic database backups.
-- Optional Groq analytics endpoint based on aggregated statistics.
-- Beta feedback endpoint and initial legal document templates.
+## v1.1.0 (MVP Complete)
+- Убраны все команды бота кроме `/admin`, добавлено кнопочное меню.
+- Исправлены открытие админ-панели и отправка форм регистрации/поддержки из Mini App.
+- Добавлены реферальная система с промокодами, выбор мастера при регистрации, поиск процедур, редактирование и удаление клиентов, услуг и мастеров.
+- Добавлены кнопки быстрого перехода к клиенту в Max, Telegram, WhatsApp и SMS по номеру телефона.
+- Настроена отправка бэкапа базы данных каждые 6 часов главному админу в Telegram-бот.
