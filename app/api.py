@@ -8,6 +8,8 @@ import httpx
 from app.auth import current_user, active_user
 from app.config import settings
 from app.db import connect
+from datetime import datetime, timezone
+from app.services import get_prices
 
 
 @asynccontextmanager
@@ -41,6 +43,11 @@ class TicketIn(BaseModel):
     message: str = Field(min_length=3, max_length=4000)
 class BetaIn(BaseModel):
     payload: dict
+class MaterialIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    unit: str = Field(default="шт.", max_length=20)
+    quantity: float = Field(default=0, ge=0)
+    price_per_unit: int = Field(default=0, ge=0)
 
 def build_api(bot):
     app = FastAPI(title="BeautySlot API", version="1.0.0")
@@ -171,6 +178,22 @@ def build_api(bot):
             cur = await db.execute("INSERT INTO services(owner_id,title,category,price,duration) VALUES(?,?,?,?,?)", (user["id"], payload.title.strip(), payload.category, payload.price, payload.duration)); await db.commit()
             return {"id": cur.lastrowid, "ok": True}
 
+     @app.put("/api/services/{service_id}")
+    async def update_service(service_id: int, payload: ServiceIn, user=Depends(active_user)):
+        async with db_connection() as db:
+            cur = await db.execute("UPDATE services SET title=?,category=?,price=?,duration=? WHERE id=? AND owner_id=?", (payload.title.strip(), payload.category, payload.price, payload.duration, service_id, user["id"]))
+            await db.commit()
+            if not cur.rowcount: raise HTTPException(404, "Service not found")
+        return {"ok": True}
+
+    @app.delete("/api/services/{service_id}")
+    async def delete_service(service_id: int, user=Depends(active_user)):
+        async with db_connection() as db:
+            cur = await db.execute("UPDATE services SET active=0 WHERE id=? AND owner_id=?", (service_id, user["id"]))
+            await db.commit()
+            if not cur.rowcount: raise HTTPException(404, "Service not found")
+        return {"ok": True}
+
     @app.get("/api/appointments")
     async def appointments(user=Depends(active_user)):
         async with db_connection() as db:
@@ -210,7 +233,7 @@ def build_api(bot):
                 when=start.strftime("%d.%m.%Y в %H:%M")
                 text_message=f"Здравствуйте, {client['name']}! Напоминаю о записи: {service['title'] if service else 'услуга'} — {when}. Мастер: {profile['display_name']}. Адрес: {profile['address'] or profile['city']}."
                 from datetime import timedelta
-                remind_at=(start-timedelta(minutes=minutes)).isoformat()
+                remind_at=(start-timedelta(minutes=minutes)).astimezone(timezone.utc).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
                 await db.execute("INSERT INTO reminders(owner_id,appointment_id,remind_at,channel,message) VALUES(?,?,?,?,?)",(user["id"],appointment_id,remind_at,channel,text_message))
             await db.commit()
             return {"id": appointment_id, "ok": True}
@@ -222,10 +245,34 @@ def build_api(bot):
             if not cur.rowcount: raise HTTPException(404, "Appointment not found")
         return {"ok": True}
 
+    @app.put("/api/appointments/{appointment_id}")
+    async def update_appointment(appointment_id: int, payload: AppointmentIn, user=Depends(active_user)):
+        try:
+            start = datetime.fromisoformat(payload.starts_at); end = datetime.fromisoformat(payload.ends_at)
+        except ValueError: raise HTTPException(400, "Use ISO date/time")
+        if end <= start: raise HTTPException(400, "End must be after start")
+        async with db_connection() as db:
+            cur = await db.execute("UPDATE appointments SET client_id=?,service_id=?,starts_at=?,ends_at=?,notes=? WHERE id=? AND owner_id=?", (payload.client_id, payload.service_id, payload.starts_at, payload.ends_at, payload.notes, appointment_id, user["id"]))
+            if not cur.rowcount: raise HTTPException(404, "Appointment not found")
+            cur = await db.execute("SELECT id FROM appointments WHERE owner_id=? AND status='booked' AND id!=? AND starts_at < ? AND ends_at > ?", (user["id"], appointment_id, payload.ends_at, payload.starts_at))
+            if await cur.fetchone(): raise HTTPException(409, "This time overlaps another appointment")
+            await db.commit()
+        return {"ok": True}
+
     @app.post("/api/tickets")
     async def ticket(payload: TicketIn, user=Depends(active_user)):
         async with db_connection() as db:
-            await db.execute("INSERT INTO tickets(owner_id,message) VALUES(?,?)", (user["id"], payload.message)); await db.commit()
+            await db.execute("INSERT INTO tickets(owner_id,message) VALUES(?,?)", (user["id"], payload.message))
+            await db.commit()
+            cur = await db.execute("SELECT telegram_id,username,full_name FROM users WHERE id=?", (user["id"],))
+            urow = await cur.fetchone()
+        if bot and urow:
+            who = ("@" + urow["username"]) if urow["username"] else (urow["full_name"] or str(urow["telegram_id"]))
+            for admin_id in settings.admin_ids:
+                try:
+                    await bot.send_message(admin_id, f"📨 <b>Новое обращение в поддержку</b>\n👤 От: {who} (TG ID <code>{urow['telegram_id']}</code>)\n\n{payload.message[:900]}")
+                except Exception:
+                    log.exception("Admin ticket notify failed admin_id=%s", admin_id)
         return {"ok": True}
 
     @app.post("/api/beta-feedback")
@@ -291,12 +338,12 @@ def build_api(bot):
             if not cur.rowcount: raise HTTPException(404, "User not found")
         return {"ok":True}
 
-    @app.get("/api/admin/tickets")
+        @app.get("/api/admin/tickets")
     async def admin_tickets(user=Depends(current_user)):
         if user["telegram_id"] not in settings.admin_ids: raise HTTPException(403, "Forbidden")
         async with db_connection() as db:
-            cur = await db.execute("SELECT t.id,t.owner_id,u.telegram_id,t.message,t.status,t.created_at FROM tickets t JOIN users u ON u.id=t.owner_id ORDER BY t.id DESC LIMIT 300")
-            return [dict(r) for r in await cur.fetchall()]
+            cur = await db.execute("SELECT t.id,t.owner_id,u.telegram_id,u.username,u.full_name,t.message,t.status,t.created_at FROM tickets t JOIN users u ON u.id=t.owner_id ORDER BY t.id DESC LIMIT 300")
+            return [dict(r) for r in await cur.fetchall()]]
 
     @app.post("/api/admin/tickets/{ticket_id}/reply")
     async def reply_ticket(ticket_id:int, payload:dict, user=Depends(current_user)):
@@ -323,6 +370,50 @@ def build_api(bot):
         async with db_connection() as db:
             cur = await db.execute("SELECT id,telegram_id,username,full_name,created_at,subscription_until,is_blocked FROM users ORDER BY id DESC LIMIT 500")
             return [dict(r) for r in await cur.fetchall()]
+
+        @app.get("/api/materials")
+    async def materials(user=Depends(active_user)):
+        async with db_connection() as db:
+            cur = await db.execute("SELECT * FROM materials WHERE owner_id=? ORDER BY name", (user["id"],))
+            return [dict(r) for r in await cur.fetchall()]
+
+    @app.post("/api/materials")
+    async def create_material(payload: MaterialIn, user=Depends(active_user)):
+        async with db_connection() as db:
+            cur = await db.execute("INSERT INTO materials(owner_id,name,unit,quantity,price_per_unit) VALUES(?,?,?,?,?)", (user["id"], payload.name.strip(), payload.unit.strip() or "шт.", payload.quantity, payload.price_per_unit))
+            await db.commit()
+            return {"id": cur.lastrowid, "ok": True}
+
+    @app.put("/api/materials/{material_id}")
+    async def update_material(material_id: int, payload: MaterialIn, user=Depends(active_user)):
+        async with db_connection() as db:
+            cur = await db.execute("UPDATE materials SET name=?,unit=?,quantity=?,price_per_unit=? WHERE id=? AND owner_id=?", (payload.name.strip(), payload.unit.strip() or "шт.", payload.quantity, payload.price_per_unit, material_id, user["id"]))
+            await db.commit()
+            if not cur.rowcount: raise HTTPException(404, "Material not found")
+        return {"ok": True}
+
+    @app.delete("/api/materials/{material_id}")
+    async def delete_material(material_id: int, user=Depends(active_user)):
+        async with db_connection() as db:
+            cur = await db.execute("DELETE FROM materials WHERE id=? AND owner_id=?", (material_id, user["id"]))
+            await db.commit()
+            if not cur.rowcount: raise HTTPException(404, "Material not found")
+        return {"ok": True}
+
+    @app.post("/api/materials/{material_id}/use")
+    async def use_material(material_id: int, payload: dict, user=Depends(active_user)):
+        qty = float(payload.get("quantity", 0))
+        if qty <= 0: raise HTTPException(400, "Количество должно быть больше 0")
+        appointment_id = payload.get("appointment_id")
+        async with db_connection() as db:
+            cur = await db.execute("SELECT quantity FROM materials WHERE id=? AND owner_id=?", (material_id, user["id"]))
+            row = await cur.fetchone()
+            if not row: raise HTTPException(404, "Material not found")
+            if row["quantity"] < qty: raise HTTPException(409, f"На складе осталось {row['quantity']}")
+            await db.execute("UPDATE materials SET quantity=quantity-? WHERE id=?", (qty, material_id))
+            await db.execute("INSERT INTO material_usage(owner_id,material_id,appointment_id,quantity) VALUES(?,?,?,?)", (user["id"], material_id, appointment_id, qty))
+            await db.commit()
+        return {"ok": True}
 
     @app.get("/api/analytics")
     async def analytics(user=Depends(active_user)):
