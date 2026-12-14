@@ -12,7 +12,6 @@ from aiogram.types import (
     InlineKeyboardButton,
     LabeledPrice,
     PreCheckoutQuery,
-    WebAppInfo,
 )
 from app.config import settings
 from app.db import connect
@@ -41,17 +40,12 @@ def is_admin(uid) -> bool:
 
 
 def app_keyboard(user_id=None):
-    if not settings.webapp_url:
-        return None
-    rows = [
-        [InlineKeyboardButton(text="✨ Открыть BeautySlot", web_app=WebAppInfo(url=settings.webapp_url))]
-    ]
     if is_admin(user_id):
-        rows.append([InlineKeyboardButton(text="🛠 Админ-панель", callback_data="adm:menu")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+        return InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🛠 Админ-панель", callback_data="adm:menu")]
+        ])
+    return None
 
-
-# ---------- /start ----------
 
 @router.message(CommandStart())
 async def start(message: Message):
@@ -70,12 +64,7 @@ async def start(message: Message):
             if not row:
                 cur = await db.execute(
                     "INSERT INTO users(telegram_id,username,full_name,referred_by) VALUES(?,?,?,?)",
-                    (
-                        message.from_user.id,
-                        message.from_user.username,
-                        message.from_user.full_name,
-                        ref_id,
-                    ),
+                    (message.from_user.id, message.from_user.username, message.from_user.full_name, ref_id),
                 )
                 uid = cur.lastrowid
                 if settings.trial_enabled and settings.trial_days:
@@ -91,7 +80,7 @@ async def start(message: Message):
             "▫️ 📅 расписание без накладок\n"
             "▫️ ⏰ напоминания вам и клиентам\n"
             "▫️ 📊 аналитика и расходники\n\n"
-            "👇 Нажмите кнопку ниже, чтобы открыть приложение"
+            "Откройте приложение через кнопку меню слева от поля ввода."
         )
         await message.answer(text, reply_markup=app_keyboard(message.from_user.id))
     except Exception:
@@ -101,12 +90,7 @@ async def start(message: Message):
 
 @router.message(Command("help"))
 async def help_cmd(message: Message):
-    await message.answer(
-        "Команды:\n"
-        "/start — открыть BeautySlot\n"
-        "/plans — тарифы\n"
-        "/paysupport — помощь по оплате"
-    )
+    await message.answer("Команды:\n/start — открыть BeautySlot\n/plans — тарифы\n/paysupport — помощь по оплате")
 
 
 @router.message(Command("paysupport"))
@@ -132,18 +116,6 @@ async def plans(message: Message):
         "💎 <b>Выберите подписку BeautySlot</b>\nОплата — Telegram Stars.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
     )
-
-
-@router.callback_query(F.data == "show:plans")
-async def show_plans(callback: CallbackQuery):
-    await plans(callback.message)
-    await callback.answer()
-
-
-@router.callback_query(F.data == "show:support")
-async def show_support(callback: CallbackQuery):
-    await paysupport(callback.message)
-    await callback.answer()
 
 
 @router.callback_query(F.data.startswith("buy:"))
@@ -193,15 +165,8 @@ async def successful_payment(message: Message):
                 await message.answer("Платёж получен, но профиль не найден. Обратитесь в поддержку.")
                 return
             cur = await db.execute(
-                "INSERT OR IGNORE INTO payments(owner_id,telegram_charge_id,amount,currency,months) "
-                "VALUES(?,?,?,?,?)",
-                (
-                    user["id"],
-                    payment.telegram_payment_charge_id,
-                    payment.total_amount,
-                    payment.currency,
-                    months,
-                ),
+                "INSERT OR IGNORE INTO payments(owner_id,telegram_charge_id,amount,currency,months) VALUES(?,?,?,?,?)",
+                (user["id"], payment.telegram_payment_charge_id, payment.total_amount, payment.currency, months),
             )
             inserted = cur.rowcount > 0
             await db.commit()
@@ -213,11 +178,7 @@ async def successful_payment(message: Message):
                         "UPDATE users SET subscription_until=CASE WHEN subscription_until IS NOT NULL "
                         "AND subscription_until>datetime('now') THEN datetime(subscription_until, ?) "
                         "ELSE datetime('now', ?) END WHERE id=?",
-                        (
-                            f"+{settings.referral_bonus_days} days",
-                            f"+{settings.referral_bonus_days} days",
-                            user["referred_by"],
-                        ),
+                        (f"+{settings.referral_bonus_days} days", f"+{settings.referral_bonus_days} days", user["referred_by"]),
                     )
                     await db.execute(
                         "UPDATE users SET referral_rewarded=1 WHERE id=? AND referral_rewarded=0",
@@ -230,9 +191,7 @@ async def successful_payment(message: Message):
             await message.answer("Этот платёж уже был обработан.")
     except Exception:
         log.exception("Successful payment processing failed telegram_id=%s", message.from_user.id)
-        await message.answer(
-            "Платёж получен. Если подписка не активировалась, обратитесь в /paysupport."
-        )
+        await message.answer("Платёж получен. Если подписка не активировалась, обратитесь в /paysupport.")
 
 
 # ================= АДМИН-ПАНЕЛЬ В БОТЕ =================
@@ -256,18 +215,16 @@ async def admin_cmd(message: Message):
 
 
 def admin_menu_kb():
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="📨 Обращения в поддержку", callback_data="adm:tickets")],
-            [
-                InlineKeyboardButton(text="🎟 Промокоды", callback_data="adm:promos"),
-                InlineKeyboardButton(text="➕ Новый промокод", callback_data="adm:promo_new"),
-            ],
-            [InlineKeyboardButton(text="👥 Пользователи и подписки", callback_data="adm:users")],
-            [InlineKeyboardButton(text="💰 Тарифы и цены", callback_data="adm:prices")],
-            [InlineKeyboardButton(text="📢 Рассылка всем", callback_data="adm:broadcast")],
-        ]
-    )
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📨 Обращения в поддержку", callback_data="adm:tickets")],
+        [
+            InlineKeyboardButton(text="🎟 Промокоды", callback_data="adm:promos"),
+            InlineKeyboardButton(text="➕ Новый промокод", callback_data="adm:promo_new"),
+        ],
+        [InlineKeyboardButton(text="👥 Пользователи и подписки", callback_data="adm:users")],
+        [InlineKeyboardButton(text="💰 Тарифы и цены", callback_data="adm:prices")],
+        [InlineKeyboardButton(text="📢 Рассылка всем", callback_data="adm:broadcast")],
+    ])
 
 
 @router.callback_query(F.data == "adm:menu")
@@ -275,11 +232,15 @@ async def adm_menu(cb: CallbackQuery):
     if not is_admin(cb.from_user.id):
         await cb.answer("Нет доступа", show_alert=True)
         return
-    await cb.message.answer("🛠 <b>Админ-панель BeautySlot</b>", reply_markup=admin_menu_kb())
+    text = "🛠 <b>Админ-панель BeautySlot</b>"
+    try:
+        await cb.message.edit_text(text, reply_markup=admin_menu_kb())
+    except Exception:
+        await cb.message.answer(text, reply_markup=admin_menu_kb())
     await cb.answer()
 
 
-# ---- Обращения (компактно) ----
+# ---- Обращения (компактно, с удалением) ----
 
 @router.callback_query(F.data == "adm:tickets")
 async def adm_tickets(cb: CallbackQuery):
@@ -296,21 +257,36 @@ async def adm_tickets(cb: CallbackQuery):
         await cb.message.answer("📨 Обращений нет.")
         await cb.answer()
         return
-    lines = []
-    kb_rows = []
+    lines, kb_rows = [], []
     for r in rows:
         who = f"@{r['username']}" if r["username"] else (r["full_name"] or str(r["telegram_id"]))
         status = "🟢" if r["status"] == "open" else "✅"
         short = (r["message"] or "").replace("\n", " ")[:55]
         lines.append(f"{status} <b>#{r['id']}</b> {who}: {short}…")
-        kb_rows.append(
-            [InlineKeyboardButton(text=f"✉️ Ответить #{r['id']}", callback_data=f"adm:treply:{r['id']}")]
-        )
-    await cb.message.answer(
-        "📨 <b>Последние обращения</b>\n\n" + "\n".join(lines),
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_rows),
-    )
+        kb_rows.append([
+            InlineKeyboardButton(text=f"✉️ Ответить #{r['id']}", callback_data=f"adm:treply:{r['id']}"),
+            InlineKeyboardButton(text="🗑", callback_data=f"adm:tdel:{r['id']}"),
+        ])
+    text = "📨 <b>Последние обращения</b>\n\n" + "\n".join(lines)
+    kb = InlineKeyboardMarkup(inline_keyboard=kb_rows)
+    try:
+        await cb.message.edit_text(text, reply_markup=kb)
+    except Exception:
+        await cb.message.answer(text, reply_markup=kb)
     await cb.answer()
+
+
+@router.callback_query(F.data.startswith("adm:tdel:"))
+async def adm_tdel(cb: CallbackQuery):
+    if not is_admin(cb.from_user.id):
+        await cb.answer("Нет доступа", show_alert=True)
+        return
+    tid = int(cb.data.split(":")[2])
+    async with db_connection() as db:
+        await db.execute("DELETE FROM tickets WHERE id=?", (tid,))
+        await db.commit()
+    await cb.answer("Удалено")
+    await adm_tickets(cb)
 
 
 @router.callback_query(F.data.startswith("adm:treply:"))
@@ -347,13 +323,16 @@ async def adm_treply_send(message: Message, state: FSMContext, bot: Bot):
             await message.answer("❌ Не удалось доставить ответ пользователю.")
             await state.clear()
             return
-        await db.execute("UPDATE tickets SET status='answered' WHERE id=?", (tid,))
+        await db.execute(
+            "UPDATE tickets SET status='answered', reply=?, replied_at=CURRENT_TIMESTAMP WHERE id=?",
+            (message.text, tid),
+        )
         await db.commit()
     await message.answer(f"✅ Ответ на обращение #{tid} отправлен.")
     await state.clear()
 
 
-# ---- Промокоды (компактно) ----
+# ---- Промокоды (компактно, с удалением) ----
 
 @router.callback_query(F.data == "adm:promos")
 async def adm_promos(cb: CallbackQuery):
@@ -367,13 +346,35 @@ async def adm_promos(cb: CallbackQuery):
         await cb.message.answer("🎟 Промокодов пока нет. Создайте через «➕ Новый промокод».")
         await cb.answer()
         return
-    lines = []
+    lines, kb_rows = [], []
     for r in rows:
         benefit = f"+{r['months']} мес." if r["months"] else f"+{r['bonus_days']} дн."
         state_txt = "✅" if r["active"] else "❌"
         lines.append(f"{state_txt} <b>{r['code']}</b> · {benefit} · {r['uses']}/{r['max_uses']}")
-    await cb.message.answer("🎟 <b>Промокоды</b>\n\n" + "\n".join(lines))
+        kb_rows.append([
+            InlineKeyboardButton(text=f"🗑 Удалить {r['code']}", callback_data=f"adm:promdel:{r['id']}"),
+        ])
+    text = "🎟 <b>Промокоды</b>\n\n" + "\n".join(lines)
+    kb = InlineKeyboardMarkup(inline_keyboard=kb_rows)
+    try:
+        await cb.message.edit_text(text, reply_markup=kb)
+    except Exception:
+        await cb.message.answer(text, reply_markup=kb)
     await cb.answer()
+
+
+@router.callback_query(F.data.startswith("adm:promdel:"))
+async def adm_promdel(cb: CallbackQuery):
+    if not is_admin(cb.from_user.id):
+        await cb.answer("Нет доступа", show_alert=True)
+        return
+    pid = int(cb.data.split(":")[2])
+    async with db_connection() as db:
+        await db.execute("DELETE FROM promo_redemptions WHERE promo_id=?", (pid,))
+        await db.execute("DELETE FROM promo_codes WHERE id=?", (pid,))
+        await db.commit()
+    await cb.answer("Промокод удалён")
+    await adm_promos(cb)
 
 
 @router.callback_query(F.data == "adm:promo_new")
@@ -415,9 +416,7 @@ async def adm_promo_days(message: Message, state: FSMContext):
     data = await state.get_data()
     days = int(message.text)
     if data["months"] == 0 and days == 0:
-        await message.answer(
-            "Нужно указать месяцы или дни — иначе промокод ни на что не действует. Введите бонусные дни:"
-        )
+        await message.answer("Нужно указать месяцы или дни — иначе промокод ни на что не действует. Введите бонусные дни:")
         return
     await state.update_data(days=days)
     await state.set_state(AdminFSM.promo_max_uses)
@@ -438,26 +437,15 @@ async def adm_promo_max(message: Message, state: FSMContext):
             )
             await db.commit()
         except Exception:
-            await message.answer(
-                "❌ Такой код уже существует. Придумайте другой: /admin → Новый промокод."
-            )
+            await message.answer("❌ Такой код уже существует. Придумайте другой: /admin → Новый промокод.")
             await state.clear()
             return
     benefit = f"+{data['months']} мес." if data["months"] else f"+{data['days']} дн."
-    await message.answer(
-        f"✅ Промокод <b>{data['code']}</b> создан ({benefit}, лимит: {message.text})."
-    )
-    kb = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="📢 Отправить промокод всем пользователям",
-                    callback_data=f"adm:promosend:{data['code']}",
-                )
-            ],
-            [InlineKeyboardButton(text="❌ Не отправлять", callback_data="adm:menu")],
-        ]
-    )
+    await message.answer(f"✅ Промокод <b>{data['code']}</b> создан ({benefit}, лимит: {message.text}).")
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📢 Отправить промокод всем пользователям", callback_data=f"adm:promosend:{data['code']}")],
+        [InlineKeyboardButton(text="❌ Не отправлять", callback_data="adm:menu")],
+    ])
     await message.answer("Отправить промокод пользователям бота?", reply_markup=kb)
     await state.clear()
 
@@ -482,9 +470,7 @@ async def adm_promo_send(cb: CallbackQuery, bot: Bot):
             ok += 1
         except Exception:
             fail += 1
-    await cb.message.answer(
-        f"📢 Рассылка промокода <b>{code}</b> завершена:\n✅ доставлено: {ok}\n❌ не доставлено: {fail}"
-    )
+    await cb.message.answer(f"📢 Рассылка промокода <b>{code}</b> завершена:\n✅ доставлено: {ok}\n❌ не доставлено: {fail}")
 
 
 # ---- Пользователи и продление (компактно) ----
@@ -496,27 +482,25 @@ async def adm_users(cb: CallbackQuery):
         return
     async with db_connection() as db:
         cur = await db.execute(
-            "SELECT id,telegram_id,username,full_name,subscription_until "
-            "FROM users ORDER BY id DESC LIMIT 20"
+            "SELECT id,telegram_id,username,full_name,subscription_until FROM users ORDER BY id DESC LIMIT 20"
         )
         rows = await cur.fetchall()
     if not rows:
         await cb.message.answer("👥 Пользователей нет.")
         await cb.answer()
         return
-    lines = []
-    kb_rows = []
+    lines, kb_rows = [], []
     for r in rows:
         who = f"@{r['username']}" if r["username"] else (r["full_name"] or "—")
         sub = (r["subscription_until"] or "—")[:10]
         lines.append(f"<b>#{r['id']}</b> {who} · <code>{r['telegram_id']}</code> · до {sub}")
-        kb_rows.append(
-            [InlineKeyboardButton(text=f"🎁 Продлить #{r['id']}", callback_data=f"adm:gift:{r['id']}")]
-        )
-    await cb.message.answer(
-        "👥 <b>Последние пользователи</b>\n\n" + "\n".join(lines),
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_rows),
-    )
+        kb_rows.append([InlineKeyboardButton(text=f"🎁 Продлить #{r['id']}", callback_data=f"adm:gift:{r['id']}")])
+    text = "👥 <b>Последние пользователи</b>\n\n" + "\n".join(lines)
+    kb = InlineKeyboardMarkup(inline_keyboard=kb_rows)
+    try:
+        await cb.message.edit_text(text, reply_markup=kb)
+    except Exception:
+        await cb.message.answer(text, reply_markup=kb)
     await cb.answer()
 
 
@@ -571,9 +555,7 @@ async def adm_prices(cb: CallbackQuery, state: FSMContext):
         return
     async with db_connection() as db:
         prices = await get_prices(db)
-    text = "\n".join(
-        f"• {m} мес. — {p} ⭐" for m, p in sorted(prices.items(), key=lambda x: int(x[0]))
-    )
+    text = "\n".join(f"• {m} мес. — {p} ⭐" for m, p in sorted(prices.items(), key=lambda x: int(x[0])))
     await state.set_state(AdminFSM.prices)
     await cb.message.answer(
         f"💰 <b>Текущие тарифы:</b>\n{text}\n\n"
