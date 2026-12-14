@@ -13,6 +13,7 @@ from aiogram.types import (
     LabeledPrice,
     PreCheckoutQuery,
     WebAppInfo,
+    ReplyKeyboardRemove,
 )
 from app.config import settings
 from app.db import connect
@@ -56,6 +57,9 @@ def app_keyboard(user_id=None):
 
 @router.message(CommandStart())
 async def start(message: Message):
+    # Принудительно убираем старую reply-клавиатуру, если она осталась в клиенте
+    await message.answer("Обновляю меню…", reply_markup=ReplyKeyboardRemove())
+
     try:
         args = (message.text or "").split(maxsplit=1)
         ref_id = (
