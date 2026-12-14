@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 import json
 import logging
+import os
 from datetime import datetime, timezone, timedelta
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -363,7 +364,6 @@ def build_api(bot):
     @app.post("/api/appointments")
     async def create_appointment(payload: AppointmentIn, user=Depends(active_user)):
         try:
-            # Парсим ISO-строку. Если приходит 'Z', заменяем на '+00:00' для совместимости
             raw_start = payload.starts_at.replace("Z", "+00:00")
             raw_end = payload.ends_at.replace("Z", "+00:00")
             start = datetime.fromisoformat(raw_start)
@@ -373,7 +373,6 @@ def build_api(bot):
         if end <= start:
             raise HTTPException(400, "End must be after start")
 
-        # Приводим к UTC naive для хранения в SQLite (как это делает CURRENT_TIMESTAMP)
         start_utc = start.astimezone(timezone.utc).replace(tzinfo=None)
         end_utc = end.astimezone(timezone.utc).replace(tzinfo=None)
 
@@ -450,7 +449,6 @@ def build_api(bot):
                     f"Мастер: {profile['display_name']}. "
                     f"Адрес: {profile['address'] or profile['city']}."
                 )
-                # remind_at = start_utc - minutes (храним в UTC naive, как CURRENT_TIMESTAMP)
                 remind_at = (start_utc - timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S")
                 await db.execute(
                     "INSERT INTO reminders(owner_id,appointment_id,remind_at,channel,message) "
@@ -546,6 +544,16 @@ def build_api(bot):
                 except Exception:
                     log.exception("Admin ticket notify failed admin_id=%s", admin_id)
         return {"ok": True}
+
+    @app.get("/api/tickets")
+    async def my_tickets(user=Depends(active_user)):
+        async with db_connection() as db:
+            cur = await db.execute(
+                "SELECT id,message,reply,replied_at,status,created_at "
+                "FROM tickets WHERE owner_id=? ORDER BY id DESC LIMIT 50",
+                (user["id"],),
+            )
+            return [dict(r) for r in await cur.fetchall()]
 
     @app.post("/api/beta-feedback")
     async def beta(payload: BetaIn, user=Depends(active_user)):
@@ -648,6 +656,14 @@ def build_api(bot):
             await db.commit()
         return {"ok": True, "message": "Промокод активирован"}
 
+    @app.get("/api/admin/promocodes")
+    async def list_promos(user=Depends(current_user)):
+        if user["telegram_id"] not in settings.admin_ids:
+            raise HTTPException(403, "Forbidden")
+        async with db_connection() as db:
+            cur = await db.execute("SELECT * FROM promo_codes ORDER BY id DESC LIMIT 200")
+            return [dict(r) for r in await cur.fetchall()]
+
     @app.post("/api/admin/promocodes")
     async def create_promo(payload: dict, user=Depends(current_user)):
         if user["telegram_id"] not in settings.admin_ids:
@@ -676,6 +692,18 @@ def build_api(bot):
                 raise HTTPException(409, "Такой промокод уже существует")
         return {"ok": True}
 
+    @app.delete("/api/admin/promocodes/{promo_id}")
+    async def delete_promo(promo_id: int, user=Depends(current_user)):
+        if user["telegram_id"] not in settings.admin_ids:
+            raise HTTPException(403, "Forbidden")
+        async with db_connection() as db:
+            await db.execute("DELETE FROM promo_redemptions WHERE promo_id=?", (promo_id,))
+            cur = await db.execute("DELETE FROM promo_codes WHERE id=?", (promo_id,))
+            await db.commit()
+            if not cur.rowcount:
+                raise HTTPException(404, "Promo not found")
+        return {"ok": True}
+
     @app.post("/api/admin/users/{target_id}/gift")
     async def gift_subscription(target_id: int, payload: dict, user=Depends(current_user)):
         if user["telegram_id"] not in settings.admin_ids:
@@ -701,10 +729,21 @@ def build_api(bot):
             raise HTTPException(403, "Forbidden")
         async with db_connection() as db:
             cur = await db.execute(
-                "SELECT t.id,t.owner_id,u.telegram_id,u.username,u.full_name,t.message,t.status,t.created_at "
+                "SELECT t.id,t.owner_id,u.telegram_id,u.username,u.full_name,t.message,t.reply,t.status,t.created_at "
                 "FROM tickets t JOIN users u ON u.id=t.owner_id ORDER BY t.id DESC LIMIT 300"
             )
             return [dict(r) for r in await cur.fetchall()]
+
+    @app.delete("/api/admin/tickets/{ticket_id}")
+    async def delete_ticket(ticket_id: int, user=Depends(current_user)):
+        if user["telegram_id"] not in settings.admin_ids:
+            raise HTTPException(403, "Forbidden")
+        async with db_connection() as db:
+            cur = await db.execute("DELETE FROM tickets WHERE id=?", (ticket_id,))
+            await db.commit()
+            if not cur.rowcount:
+                raise HTTPException(404, "Ticket not found")
+        return {"ok": True}
 
     @app.post("/api/admin/tickets/{ticket_id}/reply")
     async def reply_ticket(ticket_id: int, payload: dict, user=Depends(current_user)):
@@ -732,7 +771,10 @@ def build_api(bot):
                 raise HTTPException(
                     502, "Не удалось доставить ответ пользователю через Telegram"
                 )
-            await db.execute("UPDATE tickets SET status='answered' WHERE id=?", (ticket_id,))
+            await db.execute(
+                "UPDATE tickets SET status='answered', reply=?, replied_at=CURRENT_TIMESTAMP WHERE id=?",
+                (message, ticket_id),
+            )
             await db.commit()
         return {"ok": True}
 
@@ -772,6 +814,18 @@ def build_api(bot):
             )
             await db.commit()
         return {"ok": True, "prices": prices}
+
+    @app.get("/api/admin/backups")
+    async def list_backups(user=Depends(current_user)):
+        if user["telegram_id"] not in settings.admin_ids:
+            raise HTTPException(403, "Forbidden")
+        if not os.path.isdir(settings.backup_dir):
+            return {"files": []}
+        files = sorted(
+            (f for f in os.listdir(settings.backup_dir) if f.endswith(".db.enc")),
+            reverse=True,
+        )
+        return {"files": files[:50]}
 
     @app.get("/api/materials")
     async def materials(user=Depends(active_user)):
