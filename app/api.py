@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
-import json, logging
+import json
+import logging
 from datetime import datetime, timezone, timedelta
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -10,7 +11,6 @@ from app.config import settings
 from app.db import connect
 from app.services import get_prices
 
-
 @asynccontextmanager
 async def db_connection():
     db = await connect()
@@ -19,8 +19,8 @@ async def db_connection():
     finally:
         await db.close()
 
-
 log = logging.getLogger("beautyslot.api")
+
 DEFAULT_CATEGORIES = [
     "Ногтевой сервис",
     "Волосы и парикмахерские услуги",
@@ -35,19 +35,16 @@ DEFAULT_CATEGORIES = [
     "Другое",
 ]
 
-
 class ClientIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     phone: str = Field(default="", max_length=40)
     notes: str = Field(default="", max_length=2000)
-
 
 class ServiceIn(BaseModel):
     title: str = Field(min_length=1, max_length=120)
     category: str = Field(default="Другое", max_length=100)
     price: int = Field(default=0, ge=0, le=10000000)
     duration: int = Field(default=60, ge=5, le=1440)
-
 
 class AppointmentIn(BaseModel):
     client_id: int
@@ -57,21 +54,17 @@ class AppointmentIn(BaseModel):
     notes: str = ""
     reminder: dict | None = None
 
-
 class TicketIn(BaseModel):
     message: str = Field(min_length=3, max_length=4000)
 
-
 class BetaIn(BaseModel):
     payload: dict
-
 
 class MaterialIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     unit: str = Field(default="шт.", max_length=20)
     quantity: float = Field(default=0, ge=0)
     price_per_unit: int = Field(default=0, ge=0)
-
 
 def build_api(bot):
     app = FastAPI(title="BeautySlot API", version="1.0.0")
@@ -370,12 +363,20 @@ def build_api(bot):
     @app.post("/api/appointments")
     async def create_appointment(payload: AppointmentIn, user=Depends(active_user)):
         try:
-            start = datetime.fromisoformat(payload.starts_at)
-            end = datetime.fromisoformat(payload.ends_at)
+            # Парсим ISO-строку. Если приходит 'Z', заменяем на '+00:00' для совместимости
+            raw_start = payload.starts_at.replace("Z", "+00:00")
+            raw_end = payload.ends_at.replace("Z", "+00:00")
+            start = datetime.fromisoformat(raw_start)
+            end = datetime.fromisoformat(raw_end)
         except ValueError:
             raise HTTPException(400, "Use ISO date/time")
         if end <= start:
             raise HTTPException(400, "End must be after start")
+
+        # Приводим к UTC naive для хранения в SQLite (как это делает CURRENT_TIMESTAMP)
+        start_utc = start.astimezone(timezone.utc).replace(tzinfo=None)
+        end_utc = end.astimezone(timezone.utc).replace(tzinfo=None)
+
         async with db_connection() as db:
             cur = await db.execute(
                 "SELECT id FROM clients WHERE id=? AND owner_id=?",
@@ -442,22 +443,20 @@ def build_api(bot):
                     else None
                 )
                 service = await cur.fetchone() if cur else None
-                when = start.strftime("%d.%m.%Y в %H:%M")
+                when = start_utc.strftime("%d.%m.%Y в %H:%M")
                 text_message = (
                     f"Здравствуйте, {client['name']}! Напоминаю о записи: "
                     f"{service['title'] if service else 'услуга'} — {when}. "
                     f"Мастер: {profile['display_name']}. "
                     f"Адрес: {profile['address'] or profile['city']}."
                 )
-                remind_at = (
-                    (start - timedelta(minutes=minutes))
-                    .astimezone(timezone.utc)
-                    .replace(tzinfo=None)
-                    .strftime("%Y-%m-%d %H:%M:%S")
-                )
+                # remind_at = start_utc - minutes (храним в UTC naive, как CURRENT_TIMESTAMP)
+                remind_at = (start_utc - timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S")
                 await db.execute(
                     "INSERT INTO reminders(owner_id,appointment_id,remind_at,channel,message) "
-                    "VALUES(?,?,?,?,?)",
+                    "VALUES(?,?,?,?,?) "
+                    "ON CONFLICT(appointment_id,channel) DO UPDATE SET "
+                    "remind_at=excluded.remind_at, message=excluded.message, status='pending', error=NULL",
                     (user["id"], appointment_id, remind_at, channel, text_message),
                 )
             await db.commit()
@@ -484,8 +483,10 @@ def build_api(bot):
         appointment_id: int, payload: AppointmentIn, user=Depends(active_user)
     ):
         try:
-            start = datetime.fromisoformat(payload.starts_at)
-            end = datetime.fromisoformat(payload.ends_at)
+            raw_start = payload.starts_at.replace("Z", "+00:00")
+            raw_end = payload.ends_at.replace("Z", "+00:00")
+            start = datetime.fromisoformat(raw_start)
+            end = datetime.fromisoformat(raw_end)
         except ValueError:
             raise HTTPException(400, "Use ISO date/time")
         if end <= start:
@@ -745,6 +746,32 @@ def build_api(bot):
                 "FROM users ORDER BY id DESC LIMIT 500"
             )
             return [dict(r) for r in await cur.fetchall()]
+
+    @app.get("/api/admin/prices")
+    async def admin_prices_get(user=Depends(current_user)):
+        if user["telegram_id"] not in settings.admin_ids:
+            raise HTTPException(403, "Forbidden")
+        async with db_connection() as db:
+            return await get_prices(db)
+
+    @app.put("/api/admin/prices")
+    async def admin_prices_put(payload: dict, user=Depends(current_user)):
+        if user["telegram_id"] not in settings.admin_ids:
+            raise HTTPException(403, "Forbidden")
+        try:
+            prices = {str(int(k)): int(v) for k, v in payload.items() if int(v) > 0}
+        except Exception:
+            raise HTTPException(400, "Некорректные тарифы")
+        if not prices:
+            raise HTTPException(400, "Некорректные тарифы")
+        async with db_connection() as db:
+            await db.execute(
+                "INSERT INTO settings(key,value) VALUES('prices_json',?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (json.dumps(prices),),
+            )
+            await db.commit()
+        return {"ok": True, "prices": prices}
 
     @app.get("/api/materials")
     async def materials(user=Depends(active_user)):
