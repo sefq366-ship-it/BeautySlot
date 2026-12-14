@@ -78,3 +78,15 @@ async def extend_subscription(owner_id: int, months: int):
     async with db_connection() as db:
         await db.execute("UPDATE users SET subscription_until=CASE WHEN subscription_until IS NOT NULL AND subscription_until>datetime('now') THEN datetime(subscription_until, ?) ELSE datetime('now', ?) END WHERE id=?", (f"+{months} months", f"+{months} months", owner_id))
         await db.commit()
+        async def get_prices(db):
+    """Тарифы из БД (админ может менять), иначе — из Environment."""
+    cur = await db.execute("SELECT value FROM settings WHERE key='prices_json'")
+    row = await cur.fetchone()
+    if row:
+        try:
+            data = json.loads(row["value"])
+            if data:
+                return {str(k): int(v) for k, v in data.items()}
+        except Exception:
+            pass
+    return dict(settings.prices)
