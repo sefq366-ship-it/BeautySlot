@@ -1,14 +1,277 @@
 <!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><meta name="theme-color" content="#f8f4f1"><title>BeautySlot</title><script src="https://telegram.org/js/telegram-web-app.js"></script><link rel="stylesheet" href="/style.css"></head>
-<body><div class="app"><header><div class="brand"><div class="logo">B</div><div><b>BeautySlot</b><small>Ваше пространство красоты</small></div></div><div id="profile" class="avatar" data-page="account">✦</div></header>
-<div id="notice" class="notice hidden"></div><main>
-<section id="home" class="page active"><div class="hero"><span class="eyebrow">ВАШ РАБОЧИЙ ДЕНЬ</span><h1>Всё под контролем</h1><p>Клиенты, услуги и записи — в одном месте.</p></div><div class="stats"><article><strong id="statClients">—</strong><span>Клиенты</span></article><article><strong id="statToday">—</strong><span>Записи сегодня</span></article><article><strong id="statServices">—</strong><span>Услуги</span></article></div><div class="section-head"><h2>Быстрый доступ</h2></div><div class="quick"><button data-page="appointments">＋ Новая запись</button><button data-page="clients">＋ Новый клиент</button><button data-page="services">＋ Добавить услугу</button></div><div class="section-head"><h2>Аналитика за 30 дней</h2></div><div class="analytics" id="analytics">Загрузка статистики…</div></section>
-<section id="clients" class="page"><div class="section-head"><h1>Клиенты</h1><button class="primary" id="addClient">＋ Добавить</button></div><div id="clientForm" class="form hidden"><input type="hidden" id="clientId"><input id="clientName" placeholder="Имя клиента"><input id="clientPhone" placeholder="Телефон"><textarea id="clientNotes" placeholder="Заметки"></textarea><input id="clientTelegram" placeholder="Telegram клиента: @username"><input id="clientMax" placeholder="MAX: ссылка или идентификатор"><input id="clientWhatsapp" placeholder="WhatsApp: номер с кодом страны"><input id="clientSms" placeholder="SMS: номер телефона"><button class="primary" id="saveClient">Сохранить клиента</button><button id="cancelClient">Отмена</button></div><div id="clientsList" class="list"></div></section>
-<section id="services" class="page"><div class="section-head"><h1>Услуги</h1><button class="primary" id="addService">＋ Добавить</button></div><div id="serviceForm" class="form hidden"><input type="hidden" id="serviceId"><input id="serviceName" placeholder="Название услуги"><select id="serviceCategory"></select><div class="two"><input id="servicePrice" type="number" min="0" placeholder="Цена, ₽"><input id="serviceDuration" type="number" min="5" value="60" placeholder="Минуты"></div><button class="primary" id="saveService">Сохранить услугу</button><button id="cancelService">Отмена</button></div><div id="servicesList" class="list"></div></section>
-<section id="appointments" class="page"><div class="section-head"><h1>Записи</h1><button class="primary" id="addAppointment">＋ Записать</button></div><div id="appointmentForm" class="form hidden"><input type="hidden" id="appointmentId"><select id="appointmentClient"></select><select id="appointmentService"></select><label>Начало<input id="appointmentStart" type="datetime-local"></label><label>Окончание<input id="appointmentEnd" type="datetime-local"></label><textarea id="appointmentNotes" placeholder="Комментарий"></textarea><label><input id="reminderEnabled" type="checkbox"> Напомнить мне перед записью</label><div class="two"><select id="reminderChannel"><option value="telegram">Telegram</option><option value="whatsapp">WhatsApp</option><option value="sms">SMS</option><option value="max">MAX</option></select><select id="reminderMinutes"><option value="1440">За день</option><option value="720">За 12 часов</option><option value="180">За 3 часа</option><option value="60" selected>За час</option><option value="30">За 30 минут</option></select></div><small>В выбранное время бот пришлёт мастеру кнопку для открытия чата. Сообщение клиенту отправляется мастером вручную.</small><button class="primary" id="saveAppointment">Сохранить запись</button><button id="cancelAppointment">Отмена</button></div><div id="appointmentsList" class="list"></div></section>
-<section id="materials" class="page"><div class="section-head"><h1>Расходники</h1><button class="primary" id="addMaterial">＋ Добавить</button></div><div id="materialForm" class="form hidden"><input type="hidden" id="materialId"><input id="materialName" placeholder="Название"><div class="two"><input id="materialUnit" placeholder="Ед. (шт., мл)"><input id="materialQty" type="number" step="0.01" placeholder="Остаток"></div><input id="materialPrice" type="number" placeholder="Цена за ед., ₽"><button class="primary" id="saveMaterial">Сохранить</button><button id="cancelMaterial">Отмена</button></div><div id="materialsList" class="list"></div></section>
-<section id="beta" class="page"><div class="hero"><span class="eyebrow">BEAUTYSLOT · BETA</span><h1>Тестирование</h1><p>Помогите нам проверить сервис. Отметьте состояние функций и опишите найденные проблемы.</p></div><div class="panel"><h3>Анкета тестировщика</h3><input id="betaTester" maxlength="100" placeholder="Имя или Telegram username"><p class="beta-hint">Можно отправить анкету, даже если проверены не все пункты.</p><div class="beta-progress"><div><b id="betaProgressText">0 из 0 проверено</b><span id="betaProgressErrors">Ошибок: 0</span></div><div class="beta-track"><i id="betaProgressBar"></i></div></div></div><div id="betaChecklist"></div><div class="panel"><h3>Общие замечания</h3><textarea id="betaComment" maxlength="4000" placeholder="Что было неудобно? Какие ошибки встретились?"></textarea><h3>Что добавить или доработать?</h3><textarea id="betaIdeas" maxlength="4000" placeholder="Ваши идеи и пожелания..."></textarea><button class="primary" id="sendBeta">Отправить результаты</button></div></section>
-<section id="account" class="page"><h1>Профиль и подписка</h1><div class="panel" id="accountInfo">Загрузка…</div><div class="panel"><h3>Анкета мастера</h3><input id="masterName" placeholder="Имя мастера"><input id="masterStudio" placeholder="Название студии (необязательно)"><input id="masterSpecialization" placeholder="Специализация"><input id="masterCity" placeholder="Город"><input id="masterPhone" placeholder="Телефон мастера"><input id="masterAddress" placeholder="Адрес для клиентов"><input id="masterPhoto" placeholder="Ссылка на фотографию"><textarea id="masterDescription" placeholder="О себе и услугах"></textarea><h3>Каналы связи с клиентами</h3><label><input type="checkbox" id="channelTelegram"> Telegram</label><label><input type="checkbox" id="channelMax"> MAX</label><label><input type="checkbox" id="channelWhatsapp"> WhatsApp</label><label><input type="checkbox" id="channelSms"> SMS</label><button class="primary" id="saveMasterProfile">Сохранить анкету</button></div>
-<div class="panel hidden" id="adminPanel"><h3>Администрирование BeautySlot</h3><button id="loadAdminFeedback">Результаты бета-тестирования</button><div id="adminFeedback"></div><button id="loadAdminTickets">Обращения поддержки</button><div id="adminTickets"></div><button id="loadAdminOverview">Сводка сервиса</button><div id="adminOverview"></div><h3>Пользователи и подписки</h3><button id="loadAdminUsers">Загрузить пользователей</button><div id="adminUsers"></div><h3>Тарифы и цены</h3><div id="adminPrices"></div><button id="loadAdminPrices">Загрузить тарифы</button><button id="saveAdminPrices">Сохранить тарифы</button><h3>Создать промокод</h3><input id="promoCode" placeholder="Код"><div class="two"><input id="promoMonths" type="number" min="0" placeholder="Месяцев"><input id="promoDays" type="number" min="0" placeholder="Бонусных дней"></div><input id="promoMaxUses" type="number" min="1" value="1" placeholder="Лимит использований"><button id="createPromo">Создать промокод</button></div>
-<div class="panel"><h3>Поддержка</h3><textarea id="ticketMessage" placeholder="Опишите вопрос"></textarea><button class="primary" id="sendTicket">Отправить обращение</button></div><div class="panel"><h3>Документы</h3><a href="/terms.html" target="_blank">Пользовательское соглашение</a><a href="/privacy.html" target="_blank">Политика конфиденциальности</a><button id="openBeta">Бета-тест</button></div></section>
-</main><nav><button class="selected" data-page="home">⌂<span>Главная</span></button><button data-page="clients">♙<span>Клиенты</span></button><button data-page="services">✧<span>Услуги</span></button><button data-page="appointments">▦<span>Записи</span></button><button data-page="materials">◈<span>Расходники</span></button><button data-page="account">☰<span>Ещё</span></button></nav></div><script src="/app.js"></script></body></html>
+<html lang="ru"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#f8f4f1">
+<title>BeautySlot</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand">
+      <div class="logo">B</div>
+      <div><b>BeautySlot</b><small>Ваше пространство красоты</small></div>
+    </div>
+    <div id="profile" class="avatar" data-page="account">✦</div>
+  </header>
+
+  <div id="notice" class="notice hidden"></div>
+
+  <main>
+    <!-- ГЛАВНАЯ -->
+    <section id="home" class="page active">
+      <div class="hero">
+        <span class="eyebrow">ВАШ РАБОЧИЙ ДЕНЬ</span>
+        <h1>Всё под контролем</h1>
+        <p>Клиенты, услуги и записи — в одном месте.</p>
+      </div>
+      <div class="stats">
+        <article><strong id="statClients">—</strong><span>Клиенты</span></article>
+        <article><strong id="statToday">—</strong><span>Записи сегодня</span></article>
+        <article><strong id="statServices">—</strong><span>Услуги</span></article>
+      </div>
+      <div class="section-head"><h2>Быстрый доступ</h2></div>
+      <div class="quick">
+        <button data-page="appointments">＋ Новая запись</button>
+        <button data-page="clients-services">＋ Клиенты и услуги</button>
+        <button data-page="materials">＋ Расходники</button>
+      </div>
+      <div class="section-head"><h2>Аналитика за 30 дней</h2></div>
+      <div class="analytics" id="analytics">Загрузка статистики…</div>
+    </section>
+
+    <!-- КЛИЕНТЫ И УСЛУГИ -->
+    <section id="clients-services" class="page">
+      <div class="section-head"><h1>Клиенты и услуги</h1></div>
+      <div class="tabs">
+        <button class="tab selected" data-tab="tab-clients">Клиенты</button>
+        <button class="tab" data-tab="tab-services">Услуги</button>
+      </div>
+
+      <div id="tab-clients" class="tab-panel active">
+        <div class="section-head"><h2>Клиенты</h2><button class="primary" id="addClient">＋ Добавить</button></div>
+        <div id="clientForm" class="form hidden">
+          <input type="hidden" id="clientId">
+          <input id="clientName" placeholder="Имя клиента">
+          <input id="clientPhone" placeholder="Телефон">
+          <textarea id="clientNotes" placeholder="Заметки"></textarea>
+          <input id="clientTelegram" placeholder="Telegram клиента: @username">
+          <input id="clientMax" placeholder="MAX: ссылка или идентификатор">
+          <input id="clientWhatsapp" placeholder="WhatsApp: номер с кодом страны">
+          <input id="clientSms" placeholder="SMS: номер телефона">
+          <button class="primary" id="saveClient">Сохранить клиента</button>
+          <button id="cancelClient">Отмена</button>
+        </div>
+        <div id="clientsList" class="list"></div>
+      </div>
+
+      <div id="tab-services" class="tab-panel">
+        <div class="section-head"><h2>Услуги</h2><button class="primary" id="addService">＋ Добавить</button></div>
+        <div id="serviceForm" class="form hidden">
+          <input type="hidden" id="serviceId">
+          <input id="serviceName" placeholder="Название услуги">
+          <select id="serviceCategory"></select>
+          <div class="two">
+            <input id="servicePrice" type="number" min="0" placeholder="Цена, ₽">
+            <input id="serviceDuration" type="number" min="5" value="60" placeholder="Минуты">
+          </div>
+          <button class="primary" id="saveService">Сохранить услугу</button>
+          <button id="cancelService">Отмена</button>
+        </div>
+        <div id="servicesList" class="list"></div>
+      </div>
+    </section>
+
+    <!-- ЗАПИСИ -->
+    <section id="appointments" class="page">
+      <div class="section-head"><h1>Записи</h1><button class="primary" id="addAppointment">＋ Записать</button></div>
+      <div id="appointmentForm" class="form hidden">
+        <input type="hidden" id="appointmentId">
+        <select id="appointmentClient"></select>
+        <select id="appointmentService"></select>
+        <label>Начало<input id="appointmentStart" type="datetime-local"></label>
+        <label>Окончание<input id="appointmentEnd" type="datetime-local"></label>
+        <textarea id="appointmentNotes" placeholder="Комментарий"></textarea>
+        <label><input id="reminderEnabled" type="checkbox"> Напомнить мне перед записью</label>
+        <div class="two">
+          <select id="reminderChannel">
+            <option value="telegram">Telegram</option>
+            <option value="whatsapp">WhatsApp</option>
+            <option value="sms">SMS</option>
+            <option value="max">MAX</option>
+          </select>
+          <select id="reminderMinutes">
+            <option value="1440">За день</option>
+            <option value="720">За 12 часов</option>
+            <option value="180">За 3 часа</option>
+            <option value="60" selected>За час</option>
+            <option value="30">За 30 минут</option>
+          </select>
+        </div>
+        <small>В выбранное время бот пришлёт мастеру кнопку для открытия чата. Сообщение клиенту отправляется мастером вручную.</small>
+        <button class="primary" id="saveAppointment">Сохранить запись</button>
+        <button id="cancelAppointment">Отмена</button>
+      </div>
+      <div id="appointmentsList" class="list"></div>
+    </section>
+
+    <!-- РАСХОДНИКИ -->
+    <section id="materials" class="page">
+      <div class="section-head"><h1>Расходники</h1><button class="primary" id="addMaterial">＋ Добавить</button></div>
+      <div id="materialForm" class="form hidden">
+        <input type="hidden" id="materialId">
+        <input id="materialName" placeholder="Название">
+        <div class="two">
+          <input id="materialUnit" placeholder="Ед. (шт., мл)">
+          <input id="materialQty" type="number" step="0.01" placeholder="Остаток">
+        </div>
+        <input id="materialPrice" type="number" placeholder="Цена за ед., ₽">
+        <button class="primary" id="saveMaterial">Сохранить</button>
+        <button id="cancelMaterial">Отмена</button>
+      </div>
+      <div id="materialsList" class="list"></div>
+    </section>
+
+    <!-- ЕЩЁ / ПРОФИЛЬ / РЕФЕРАЛ / ПОДПИСКА / БЭКАП / АДМИН -->
+    <section id="account" class="page">
+      <h1>Профиль и подписка</h1>
+      <div class="panel" id="accountInfo">Загрузка…</div>
+
+      <div class="panel">
+        <h3>Разделы</h3>
+        <button data-page="referral">🎁 Реферальная система</button>
+        <button data-page="prices">💎 Подписка и тарифы</button>
+        <button data-page="backup">💾 Бэкап</button>
+        <button data-page="admin">🛠 Админ-панель</button>
+        <button data-page="beta">✓ Бета-тест</button>
+      </div>
+
+      <div class="panel">
+        <h3>Анкета мастера</h3>
+        <input id="masterName" placeholder="Имя мастера">
+        <input id="masterStudio" placeholder="Название студии (необязательно)">
+        <input id="masterSpecialization" placeholder="Специализация">
+        <input id="masterCity" placeholder="Город">
+        <input id="masterPhone" placeholder="Телефон мастера">
+        <input id="masterAddress" placeholder="Адрес для клиентов">
+        <input id="masterPhoto" placeholder="Ссылка на фотографию">
+        <textarea id="masterDescription" placeholder="О себе и услугах"></textarea>
+        <h3>Каналы связи с клиентами</h3>
+        <label><input type="checkbox" id="channelTelegram"> Telegram</label>
+        <label><input type="checkbox" id="channelMax"> MAX</label>
+        <label><input type="checkbox" id="channelWhatsapp"> WhatsApp</label>
+        <label><input type="checkbox" id="channelSms"> SMS</label>
+        <button class="primary" id="saveMasterProfile">Сохранить анкету</button>
+      </div>
+
+      <div class="panel">
+        <h3>Промокод</h3>
+        <input id="promoInput" placeholder="Введите промокод">
+        <button class="primary" id="redeemPromo">Активировать</button>
+        <div id="promoResult"></div>
+      </div>
+
+      <div class="panel">
+        <h3>Поддержка</h3>
+        <textarea id="ticketMessage" placeholder="Опишите вопрос"></textarea>
+        <button class="primary" id="sendTicket">Отправить обращение</button>
+        <button id="loadMyTickets">Мои обращения</button>
+        <div id="myTickets" class="list"></div>
+      </div>
+
+      <div class="panel">
+        <h3>Документы</h3>
+        <a href="/terms.html" target="_blank">Пользовательское соглашение</a>
+        <a href="/privacy.html" target="_blank">Политика конфиденциальности</a>
+      </div>
+    </section>
+
+    <!-- РЕФЕРАЛ -->
+    <section id="referral" class="page">
+      <h1>Реферальная система</h1>
+      <div id="referralInfo" class="panel">Загрузка…</div>
+    </section>
+
+    <!-- ПОДПИСКА -->
+    <section id="prices" class="page">
+      <h1>Подписка и тарифы</h1>
+      <div id="pricesInfo" class="panel">Загрузка…</div>
+    </section>
+
+    <!-- БЭКАП -->
+    <section id="backup" class="page">
+      <h1>Бэкап</h1>
+      <div id="backupInfo" class="panel">Резервные копии создаются автоматически каждые 6 часов.</div>
+    </section>
+
+    <!-- БЕТА -->
+    <section id="beta" class="page">
+      <div class="hero">
+        <span class="eyebrow">BEAUTYSLOT · BETA</span>
+        <h1>Тестирование</h1>
+        <p>Помогите нам проверить сервис. Отметьте состояние функций и опишите найденные проблемы.</p>
+      </div>
+      <div class="panel">
+        <h3>Анкета тестировщика</h3>
+        <input id="betaTester" maxlength="100" placeholder="Имя или Telegram username">
+        <p class="beta-hint">Можно отправить анкету, даже если проверены не все пункты.</p>
+        <div class="beta-progress">
+          <div><b id="betaProgressText">0 из 0 проверено</b><span id="betaProgressErrors">Ошибок: 0</span></div>
+          <div class="beta-track"><i id="betaProgressBar"></i></div>
+        </div>
+      </div>
+      <div id="betaChecklist"></div>
+      <div class="panel">
+        <h3>Общие замечания</h3>
+        <textarea id="betaComment" maxlength="4000" placeholder="Что было неудобно? Какие ошибки встретились?"></textarea>
+        <h3>Что добавить или доработать?</h3>
+        <textarea id="betaIdeas" maxlength="4000" placeholder="Ваши идеи и пожелания..."></textarea>
+        <button class="primary" id="sendBeta">Отправить результаты</button>
+      </div>
+    </section>
+
+    <!-- АДМИН -->
+    <section id="admin" class="page">
+      <h1>Админ-панель</h1>
+      <div class="panel hidden" id="adminPanel">
+        <h3>Администрирование BeautySlot</h3>
+        <button id="loadAdminFeedback">Результаты бета-тестирования</button>
+        <div id="adminFeedback"></div>
+        <button id="loadAdminTickets">Обращения поддержки</button>
+        <div id="adminTickets"></div>
+        <button id="loadAdminOverview">Сводка сервиса</button>
+        <div id="adminOverview"></div>
+        <h3>Пользователи и подписки</h3>
+        <button id="loadAdminUsers">Загрузить пользователей</button>
+        <div id="adminUsers"></div>
+        <h3>Тарифы и цены</h3>
+        <div id="adminPrices"></div>
+        <button id="loadAdminPrices">Загрузить тарифы</button>
+        <button id="saveAdminPrices">Сохранить тарифы</button>
+        <h3>Промокоды</h3>
+        <button id="loadAdminPromos">Загрузить промокоды</button>
+        <div id="adminPromos" class="list"></div>
+        <h3>Создать промокод</h3>
+        <input id="promoCode" placeholder="Код">
+        <div class="two">
+          <input id="promoMonths" type="number" min="0" placeholder="Месяцев">
+          <input id="promoDays" type="number" min="0" placeholder="Бонусных дней">
+        </div>
+        <input id="promoMaxUses" type="number" min="1" value="1" placeholder="Лимит использований">
+        <button id="createPromo">Создать промокод</button>
+      </div>
+    </section>
+  </main>
+
+  <nav>
+    <button class="selected" data-page="home">⌂<span>Главная</span></button>
+    <button data-page="clients-services">♙<span>Клиенты</span></button>
+    <button data-page="appointments">▦<span>Записи</span></button>
+    <button data-page="materials">◈<span>Расходники</span></button>
+    <button data-page="account">☰<span>Ещё</span></button>
+  </nav>
+</div>
+<script src="/app.js"></script>
+</body></html>
