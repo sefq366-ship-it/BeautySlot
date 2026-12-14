@@ -12,6 +12,7 @@ from aiogram.types import (
     InlineKeyboardButton,
     LabeledPrice,
     PreCheckoutQuery,
+    WebAppInfo,
 )
 from app.config import settings
 from app.db import connect
@@ -40,11 +41,17 @@ def is_admin(uid) -> bool:
 
 
 def app_keyboard(user_id=None):
-    if is_admin(user_id):
-        return InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🛠 Админ-панель", callback_data="adm:menu")]
+    rows = []
+    if settings.webapp_url:
+        rows.append([
+            InlineKeyboardButton(
+                text="✨ Открыть BeautySlot",
+                web_app=WebAppInfo(url=settings.webapp_url),
+            )
         ])
-    return None
+    if is_admin(user_id):
+        rows.append([InlineKeyboardButton(text="🛠 Админ-панель", callback_data="adm:menu")])
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
 
 @router.message(CommandStart())
@@ -80,7 +87,7 @@ async def start(message: Message):
             "▫️ 📅 расписание без накладок\n"
             "▫️ ⏰ напоминания вам и клиентам\n"
             "▫️ 📊 аналитика и расходники\n\n"
-            "Откройте приложение через кнопку меню слева от поля ввода."
+            "👇 Нажмите кнопку ниже, чтобы открыть приложение"
         )
         await message.answer(text, reply_markup=app_keyboard(message.from_user.id))
     except Exception:
