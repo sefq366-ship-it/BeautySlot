@@ -39,9 +39,14 @@ button{font-family:inherit;cursor:pointer}
 .hidden{display:none!important}
 .analytics{font-size:12px;color:#776963;line-height:1.8}
 
-/* Нижнее меню: 6 кнопок ровно, без горизонтального скролла */
+.tabs{display:flex;gap:8px;margin:12px 0}
+.tab{border:1px solid #eee3de;background:#fff;color:#725a52;border-radius:11px;padding:9px 14px;font:600 11px Manrope}
+.tab.selected{background:#70564f;color:#fff;border-color:#70564f}
+.tab-panel{display:none}
+.tab-panel.active{display:block}
+
 nav{position:fixed;bottom:0;left:0;right:0;margin:auto;max-width:760px;background:#fffefa;border-top:1px solid #eee6e1;display:flex;justify-content:space-around;padding:9px 5px calc(9px + env(safe-area-inset-bottom));z-index:5}
-nav button{border:0;background:none;color:#a99b95;font-size:18px;display:flex;flex-direction:column;align-items:center;gap:3px;min-width:52px}
+nav button{border:0;background:none;color:#a99b95;font-size:18px;display:flex;flex-direction:column;align-items:center;gap:3px;min-width:52px;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 nav button span{font-size:9px}
 nav button.selected{color:#75584f}
 
@@ -50,7 +55,6 @@ nav button.selected{color:#75584f}
 .panel a{display:block;color:#87685f;font-size:12px;padding:6px 0}
 .panel textarea{min-height:75px}
 
-/* Бета-тест */
 .beta-hint{font-size:10px;color:#9a8d87}
 .beta-progress{margin-top:14px}
 .beta-progress>div:first-child{display:flex;justify-content:space-between;gap:8px;font-size:10px;color:#8b7770}
