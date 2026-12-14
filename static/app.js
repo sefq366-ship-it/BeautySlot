@@ -251,6 +251,11 @@ $('loadAdminPromos').onclick=async()=>{try{const rows=await api('/api/admin/prom
 $('createPromo').onclick=async()=>{try{await api('/api/admin/promocodes',{method:'POST',body:JSON.stringify({code:$('promoCode').value,months:Number($('promoMonths').value||0),bonus_days:Number($('promoDays').value||0),max_uses:Number($('promoMaxUses').value||1)})});notice('Промокод создан');$('promoCode').value=''}catch(e){notice(e.message)}};
 
 (async()=>{
-  if(!initData){notice('Откройте приложение через Telegram-бота');$('accountInfo').textContent='Авторизация доступна через Telegram Mini App.';return}
-  try{await loadMe()}catch(e){notice(e.message)}
+  if(!initData){notice('Откройте приложение через кнопку «✨ Открыть BeautySlot» в боте');$('accountInfo').textContent='Авторизация доступна через Telegram Mini App.';return}
+  try{
+    await loadMe();
+    nav('home');
+  }catch(e){
+    notice(e.message);
+  }
 })();
