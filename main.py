@@ -30,7 +30,9 @@ log = logging.getLogger("beautyslot")
 async def run():
     await init_db()
     bot = Bot(settings.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML)) if settings.bot_token else None
-    dp = Dispatcher()
+    from aiogram.fsm.storage.memory import MemoryStorage
+...
+dp = Dispatcher(storage=MemoryStorage())
     if bot:
         dp.include_router(build_router())
     api = build_api(bot)
