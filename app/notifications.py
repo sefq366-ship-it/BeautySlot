@@ -34,12 +34,11 @@ async def dispatch_due_reminders(bot):
         return
     db = await connect()
     try:
-        cur = await db.execute("""SELECT r.id,r.owner_id,r.appointment_id,r.channel,r.message,
+                cur = await db.execute("""SELECT r.id,r.owner_id,r.appointment_id,r.channel,r.message,
             u.telegram_id,a.status,c.name FROM reminders r
             JOIN users u ON u.id=r.owner_id JOIN appointments a ON a.id=r.appointment_id
             JOIN clients c ON c.id=a.client_id
-            WHERE r.status='pending' AND datetime(r.remind_at)<=datetime('now') ORDER BY r.remind_at LIMIT 100""")
-        rows = await cur.fetchall()
+            WHERE r.status='pending' AND r.remind_at<=datetime('now') ORDER BY r.remind_at LIMIT 100""")
         for row in rows:
             try:
                 if row['status'] != 'booked':
