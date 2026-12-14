@@ -1,0 +1,51 @@
+import os
+import aiosqlite
+from app.config import settings
+
+SCHEMA = '''
+PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS users(
+ id INTEGER PRIMARY KEY AUTOINCREMENT, telegram_id INTEGER UNIQUE NOT NULL,
+ username TEXT, full_name TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT 'master',
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, trial_used INTEGER NOT NULL DEFAULT 0,
+ subscription_until TEXT, referred_by INTEGER, referral_rewarded INTEGER NOT NULL DEFAULT 0,
+ is_blocked INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS categories(id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER, title TEXT NOT NULL, is_default INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS services(id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER NOT NULL, category TEXT NOT NULL DEFAULT 'Другое', title TEXT NOT NULL, price INTEGER NOT NULL DEFAULT 0, duration INTEGER NOT NULL DEFAULT 60, active INTEGER NOT NULL DEFAULT 1, FOREIGN KEY(owner_id) REFERENCES users(id));
+CREATE TABLE IF NOT EXISTS clients(id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER NOT NULL, name TEXT NOT NULL, phone TEXT DEFAULT '', notes TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(owner_id) REFERENCES users(id));
+CREATE TABLE IF NOT EXISTS master_profiles(user_id INTEGER PRIMARY KEY, display_name TEXT NOT NULL DEFAULT '', studio_name TEXT DEFAULT '', specialization TEXT DEFAULT '', city TEXT DEFAULT '', phone TEXT DEFAULT '', photo_url TEXT DEFAULT '', description TEXT DEFAULT '', address TEXT DEFAULT '', channels_json TEXT NOT NULL DEFAULT '{}', FOREIGN KEY(user_id) REFERENCES users(id));
+CREATE TABLE IF NOT EXISTS client_contacts(id INTEGER PRIMARY KEY AUTOINCREMENT, client_id INTEGER NOT NULL, channel TEXT NOT NULL, value TEXT NOT NULL, FOREIGN KEY(client_id) REFERENCES clients(id) ON DELETE CASCADE, UNIQUE(client_id,channel));
+CREATE TABLE IF NOT EXISTS appointments(id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER NOT NULL, client_id INTEGER NOT NULL, service_id INTEGER, starts_at TEXT NOT NULL, ends_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'booked', notes TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(owner_id) REFERENCES users(id), FOREIGN KEY(client_id) REFERENCES clients(id));
+CREATE TABLE IF NOT EXISTS reminders(id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER NOT NULL, appointment_id INTEGER NOT NULL, remind_at TEXT NOT NULL, channel TEXT NOT NULL, message TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', sent_at TEXT, error TEXT, UNIQUE(appointment_id,channel), FOREIGN KEY(owner_id) REFERENCES users(id), FOREIGN KEY(appointment_id) REFERENCES appointments(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS payments(id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER NOT NULL, telegram_charge_id TEXT UNIQUE NOT NULL, amount INTEGER NOT NULL, currency TEXT NOT NULL, months INTEGER NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS tickets(id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER NOT NULL, message TEXT NOT NULL, status TEXT DEFAULT 'open', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS beta_feedback(id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER NOT NULL, payload TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS promo_codes(id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT UNIQUE NOT NULL, months INTEGER NOT NULL DEFAULT 0, bonus_days INTEGER NOT NULL DEFAULT 0, max_uses INTEGER NOT NULL DEFAULT 1, uses INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS promo_redemptions(id INTEGER PRIMARY KEY AUTOINCREMENT, promo_id INTEGER NOT NULL, user_id INTEGER NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE(promo_id,user_id), FOREIGN KEY(promo_id) REFERENCES promo_codes(id), FOREIGN KEY(user_id) REFERENCES users(id));
+CREATE INDEX IF NOT EXISTS idx_clients_owner ON clients(owner_id);
+CREATE INDEX IF NOT EXISTS idx_services_owner ON services(owner_id);
+CREATE INDEX IF NOT EXISTS idx_appointments_owner_date ON appointments(owner_id, starts_at);
+'''
+
+async def connect():
+    os.makedirs(os.path.dirname(settings.db_path) or '.', exist_ok=True)
+    db = await aiosqlite.connect(settings.db_path)
+    db.row_factory = aiosqlite.Row
+    await db.execute("PRAGMA foreign_keys=ON")
+    await db.execute("PRAGMA journal_mode=WAL")
+    return db
+
+async def init_db():
+    db = await connect()
+    try:
+        await db.executescript(SCHEMA)
+        # Safe additive migrations for databases created by earlier BeautySlot builds.
+        columns = {r['name'] for r in await (await db.execute('PRAGMA table_info(clients)')).fetchall()}
+        for name, declaration in {"telegram_id": "INTEGER", "username": "TEXT NOT NULL DEFAULT ''", "max_id": "TEXT NOT NULL DEFAULT ''", "whatsapp": "TEXT NOT NULL DEFAULT ''", "sms_phone": "TEXT NOT NULL DEFAULT ''"}.items():
+            if name not in columns:
+                await db.execute(f'ALTER TABLE clients ADD COLUMN {name} {declaration}')
+        await db.commit()
+    finally:
+        await db.close()
