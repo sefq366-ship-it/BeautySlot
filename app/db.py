@@ -24,9 +24,12 @@ CREATE TABLE IF NOT EXISTS beta_feedback(id INTEGER PRIMARY KEY AUTOINCREMENT, o
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS promo_codes(id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT UNIQUE NOT NULL, months INTEGER NOT NULL DEFAULT 0, bonus_days INTEGER NOT NULL DEFAULT 0, max_uses INTEGER NOT NULL DEFAULT 1, uses INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS promo_redemptions(id INTEGER PRIMARY KEY AUTOINCREMENT, promo_id INTEGER NOT NULL, user_id INTEGER NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE(promo_id,user_id), FOREIGN KEY(promo_id) REFERENCES promo_codes(id), FOREIGN KEY(user_id) REFERENCES users(id));
+CREATE TABLE IF NOT EXISTS materials(id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER NOT NULL, name TEXT NOT NULL, unit TEXT NOT NULL DEFAULT 'шт.', quantity REAL NOT NULL DEFAULT 0, price_per_unit INTEGER NOT NULL DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(owner_id) REFERENCES users(id));
+CREATE TABLE IF NOT EXISTS material_usage(id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER NOT NULL, material_id INTEGER NOT NULL, appointment_id INTEGER, quantity REAL NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(owner_id) REFERENCES users(id), FOREIGN KEY(material_id) REFERENCES materials(id) ON DELETE CASCADE, FOREIGN KEY(appointment_id) REFERENCES appointments(id) ON DELETE SET NULL);
 CREATE INDEX IF NOT EXISTS idx_clients_owner ON clients(owner_id);
 CREATE INDEX IF NOT EXISTS idx_services_owner ON services(owner_id);
 CREATE INDEX IF NOT EXISTS idx_appointments_owner_date ON appointments(owner_id, starts_at);
+CREATE INDEX IF NOT EXISTS idx_materials_owner ON materials(owner_id);
 '''
 
 async def connect():
@@ -41,7 +44,7 @@ async def init_db():
     db = await connect()
     try:
         await db.executescript(SCHEMA)
-        # Safe additive migrations for databases created by earlier BeautySlot builds.
+        # Миграции для баз, созданных ранними сборками
         columns = {r['name'] for r in await (await db.execute('PRAGMA table_info(clients)')).fetchall()}
         for name, declaration in {"telegram_id": "INTEGER", "username": "TEXT NOT NULL DEFAULT ''", "max_id": "TEXT NOT NULL DEFAULT ''", "whatsapp": "TEXT NOT NULL DEFAULT ''", "sms_phone": "TEXT NOT NULL DEFAULT ''"}.items():
             if name not in columns:
