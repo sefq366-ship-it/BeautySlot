@@ -73,7 +73,7 @@ def build_api(bot):
     @app.exception_handler(Exception)
     async def unhandled(request: Request, exc: Exception):
         log.exception("Unhandled API error path=%s", request.url.path)
-        return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+        return JSONResponse(status_code=500, content={"detail": "Внутренняя ошибка сервера"})
 
     @app.get("/health")
     async def health():
@@ -97,6 +97,7 @@ def build_api(bot):
             services = (await cur.fetchone())["n"]
         return {
             "id": user["id"],
+            "telegram_id": user["telegram_id"],
             "name": user["full_name"],
             "username": user["username"],
             "subscription_until": user["subscription_until"],
