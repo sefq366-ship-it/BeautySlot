@@ -55,6 +55,22 @@ def app_keyboard(user_id=None):
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
 
+async def send_invoice_for_months(message: Message, months: int):
+    async with db_connection() as db:
+        prices = await get_prices(db)
+    amount = prices.get(str(months))
+    if not amount:
+        await message.answer("Этот тариф недоступен.")
+        return
+    await message.answer_invoice(
+        title=f"BeautySlot — {months} мес.",
+        description=f"Подписка BeautySlot на {months} месяцев",
+        payload=f"beautyslot:{message.from_user.id}:{months}",
+        currency="XTR",
+        prices=[LabeledPrice(label=f"Подписка на {months} месяцев", amount=int(amount))],
+    )
+
+
 @router.message(CommandStart())
 async def start(message: Message):
     # Принудительно убираем старую reply-клавиатуру, если она осталась в клиенте
@@ -65,6 +81,11 @@ async def start(message: Message):
         ref_id = (
             int(args[1][4:])
             if len(args) > 1 and args[1].startswith("ref_") and args[1][4:].isdigit()
+            else None
+        )
+        buy_months = (
+            int(args[1][4:])
+            if len(args) > 1 and args[1].startswith("buy_") and args[1][4:].isdigit()
             else None
         )
         async with db_connection() as db:
@@ -84,6 +105,9 @@ async def start(message: Message):
                         (f"+{settings.trial_days} days", uid),
                     )
                 await db.commit()
+        if buy_months:
+            await send_invoice_for_months(message, buy_months)
+            return
         text = (
             "✨ <b>Добро пожаловать в BeautySlot!</b>\n\n"
             "💅 Ваша студия красоты — теперь в Telegram:\n"
