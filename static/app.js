@@ -1,7 +1,7 @@
 const tg=window.Telegram?.WebApp;tg?.ready();tg?.expand();
 const initData=tg?.initData||'';
 const $=id=>document.getElementById(id);
-let me=null,clients=[],services=[],materials=[],appointments=[],tariffs={};
+let me=null,clients=[],services=[],materials=[],appointments=[],tariffs={},currentAnalyticsPeriod='30';
 
 async function api(path,opts={}){
   const res=await fetch(path,{...opts,headers:{'Content-Type':'application/json','X-Telegram-Init-Data':initData,...(opts.headers||{})}});
@@ -31,7 +31,7 @@ function nav(page){
   if(page==='appointments')loadAppointments();
   if(page==='materials')loadMaterials();
   if(page==='beta')initBeta();
-  if(page==='account'){loadMasterProfile();loadMe()}
+  if(page==='account'){loadMasterProfile();loadMe();initWorkHours()}
   if(page==='referral')loadReferral();
   if(page==='prices')loadPrices();
   if(page==='backup')loadBackup();
@@ -48,6 +48,14 @@ document.querySelectorAll('.acc-head').forEach(h=>h.addEventListener('click',()=
   if(isHidden){body.classList.remove('hidden');h.classList.add('open')}
 }));
 
+// Периоды аналитики
+document.querySelectorAll('.period-btn').forEach(b=>b.addEventListener('click',()=>{
+  document.querySelectorAll('.period-btn').forEach(x=>x.classList.remove('selected'));
+  b.classList.add('selected');
+  currentAnalyticsPeriod=b.dataset.period;
+  loadAnalytics();
+}));
+
 async function loadMe(){
   me=await api('/api/me');
   $('profile').textContent=(me.name||'B').trim().slice(0,1).toUpperCase();
@@ -59,26 +67,58 @@ async function loadMe(){
     <p>ID в BeautySlot: <b>#${me.id}</b></p>
     <p>Telegram ID: <code>${me.telegram_id||'—'}</code></p>
     <p>Подписка до: ${esc(me.subscription_until||'не активна')}</p>
-    <p>Клиентов: ${me.clients} · Услуг: ${me.services}</p>
+    <p>Клиентов: ${me.clients} · Услуг: ${me.services} · Напоминаний: ${me.pending_reminders||0}</p>
   `;
   document.querySelectorAll('.admin-only').forEach(el=>el.classList.toggle('hidden',!me.is_admin));
-  const a=await api('/api/analytics');
-  $('analytics').innerHTML=`Записи: <b>${a.appointments}</b><br>Клиенты: <b>${a.clients}</b><br>Активные услуги: <b>${a.active_services}</b><br>Оценочная сумма по записям: <b>${Number(a.estimated_revenue).toLocaleString('ru-RU')} ₽</b><br><small>${esc(a.note)}</small>`;
+  loadAnalytics();
+}
+
+async function loadAnalytics(){
+  try{
+    const a=await api(`/api/analytics?period=${encodeURIComponent(currentAnalyticsPeriod)}`);
+    const periodLabel={ '7':'7 дней','30':'30 дней','90':'90 дней','all':'всё время' }[currentAnalyticsPeriod]||currentAnalyticsPeriod;
+    const topClients=(a.top_clients||[]).map(c=>`${esc(c.name)} (${c.n})`).join(', ')||'—';
+    const matUsed=(a.materials_used||[]).map(m=>`${esc(m.name)}: ${m.qty} ${esc(m.unit)} (${Number(m.cost).toLocaleString('ru-RU')} ₽)`).join('<br>')||'—';
+    $('analytics').innerHTML=`
+      <b>Период: ${esc(periodLabel)}</b><br>
+      Записи (запланировано): <b>${a.appointments}</b><br>
+      Выполнено: <b>${a.done}</b> · Отменено: <b>${a.cancelled}</b><br>
+      Клиенты: <b>${a.clients}</b><br>
+      Оценочная сумма по услугам: <b>${Number(a.estimated_revenue).toLocaleString('ru-RU')} ₽</b><br>
+      Оплачено клиентами: <b>${Number(a.paid_revenue).toLocaleString('ru-RU')} ₽</b><br>
+      Расходники: <b>${Number(a.materials_cost).toLocaleString('ru-RU')} ₽</b><br>
+      Прибыль (оценка): <b>${Number(a.profit_estimate).toLocaleString('ru-RU')} ₽</b><br>
+      Долг клиентов: <b>${Number(a.debt_total).toLocaleString('ru-RU')} ₽</b><br>
+      Топ клиентов: ${topClients}<br>
+      Расходники за период:<br>${matUsed}<br>
+      <small>${esc(a.note)}</small>
+    `;
+  }catch(e){$('analytics').textContent=e.message}
 }
 
 async function loadClients(){
-  clients=await api('/api/clients');
-  $('clientsList').innerHTML=clients.length?clients.map(c=>`<div class="item"><b>${esc(c.name)}</b><small>ID клиента: <b>#${c.id}</b></small><small>Telegram ID: <code>${c.telegram_id||'—'}</code></small><small>${esc(c.phone||'Телефон не указан')}</small>${c.notes?`<small>${esc(c.notes)}</small>`:''}<button data-edit-client="${c.id}">Редактировать</button><button data-del-client="${c.id}">Удалить</button></div>`).join(''):'<div class="item">Пока нет клиентов.</div>';
+  const q=$('clientSearch')?.value?.trim()||'';
+  clients=await api('/api/clients'+(q?`?q=${encodeURIComponent(q)}`:''));
+  $('clientsList').innerHTML=clients.length?clients.map(c=>`<div class="item"><b>${esc(c.name)}</b><small>ID клиента: <b>#${c.id}</b></small><small>Telegram ID: <code>${c.telegram_id||'—'}</code></small><small>${esc(c.phone||'Телефон не указан')}</small>${c.tags?`<small>Теги: ${esc(c.tags)}</small>`:''}${c.debt_amount?`<small>Долг: ${Number(c.debt_amount).toLocaleString('ru-RU')} ₽</small>`:''}${c.notes?`<small>${esc(c.notes)}</small>`:''}<button data-edit-client="${c.id}">Редактировать</button><button data-history-client="${c.id}">История</button><button data-del-client="${c.id}">Удалить</button></div>`).join(''):'<div class="item">Пока нет клиентов.</div>';
   document.querySelectorAll('[data-edit-client]').forEach(b=>b.onclick=()=>{
     const c=clients.find(x=>String(x.id)===b.dataset.editClient);if(!c)return;
     $('clientId').value=c.id;$('clientName').value=c.name||'';$('clientPhone').value=c.phone||'';$('clientNotes').value=c.notes||'';
+    $('clientTags').value=c.tags||'';$('clientDebt').value=c.debt_amount||0;
     $('clientForm').classList.remove('hidden');
+  });
+  document.querySelectorAll('[data-history-client]').forEach(b=>b.onclick=async()=>{
+    try{
+      const h=await api(`/api/clients/${b.dataset.historyClient}/history`);
+      const visits=h.visits.map(v=>`${new Date(v.starts_at).toLocaleString('ru-RU')} — ${esc(v.service_title||'услуга')} (${statusRu(v.status)})${v.paid_amount?', оплачено '+v.paid_amount+' ₽':''}`).join('\n')||'Записей нет';
+      alert(`История клиента\nВыполнено: ${h.done_count}\nВсего оплачено: ${h.total_paid} ₽\nДолг: ${h.debt_amount} ₽\n\n${visits}`);
+    }catch(e){notice(e.message)}
   });
   document.querySelectorAll('[data-del-client]').forEach(b=>b.onclick=async()=>{
     if(confirm('Удалить клиента?')){try{await api('/api/clients/'+b.dataset.delClient,{method:'DELETE'});loadClients();loadMe()}catch(e){notice(e.message)}}
   });
 }
-$('addClient').onclick=()=>{$('clientId').value='';['clientName','clientPhone','clientNotes','clientTelegram','clientMax','clientWhatsapp','clientSms'].forEach(id=>$(id).value='');$('clientForm').classList.remove('hidden')};
+$('clientSearchBtn').onclick=()=>loadClients();
+$('addClient').onclick=()=>{$('clientId').value='';['clientName','clientPhone','clientNotes','clientTelegram','clientMax','clientWhatsapp','clientSms','clientTags','clientDebt'].forEach(id=>$(id).value='');$('clientForm').classList.remove('hidden')};
 $('cancelClient').onclick=()=>$('clientForm').classList.add('hidden');
 $('saveClient').onclick=async()=>{
   try{
@@ -88,6 +128,7 @@ $('saveClient').onclick=async()=>{
     if(id){await api('/api/clients/'+id,{method:'PUT',body:JSON.stringify(body)});created={id}}
     else{created=await api('/api/clients',{method:'POST',body:JSON.stringify(body)})}
     await api(`/api/clients/${created.id}/contacts`,{method:'PUT',body:JSON.stringify({contacts:{telegram:$('clientTelegram').value,max:$('clientMax').value,whatsapp:$('clientWhatsapp').value,sms:$('clientSms').value}})});
+    await api(`/api/clients/${created.id}/meta`,{method:'PATCH',body:JSON.stringify({tags:$('clientTags').value,debt_amount:Number($('clientDebt').value||0)})});
     $('clientForm').classList.add('hidden');
     await loadClients();await loadMe();notice(id?'Клиент обновлён':'Клиент добавлен');
   }catch(e){notice(e.message)}
@@ -135,16 +176,24 @@ $('appointmentService').addEventListener('change',autoEndFromStart);
 $('appointmentStart').addEventListener('change',autoEndFromStart);
 
 async function loadAppointments(){
+  const period=$('apptPeriod')?.value||'';
+  const status=$('apptStatus')?.value||'';
+  const qs=new URLSearchParams();
+  if(period)qs.set('period',period);
+  if(status)qs.set('status',status);
   clients=await api('/api/clients');services=await api('/api/services');
   $('appointmentClient').innerHTML=clients.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('');
   $('appointmentService').innerHTML='<option value="">Без услуги</option>'+services.map(s=>`<option value="${s.id}">${esc(s.title)}</option>`).join('');
-  appointments=await api('/api/appointments');
+  appointments=await api('/api/appointments'+(qs.toString()?`?${qs}`:''));
   $('appointmentsList').innerHTML=appointments.length?appointments.map(a=>{
     const canEdit=a.status==='booked';
-    return `<div class="item"><b>${esc(a.client_name)}</b><small>${esc(a.service_title||'Услуга не выбрана')} · ${new Date(a.starts_at).toLocaleString('ru-RU')} — ${new Date(a.ends_at).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})}</small><small>Статус: ${esc(statusRu(a.status))}</small>${a.notes?`<small>Заметка: ${esc(a.notes)}</small>`:''}<button data-details="${a.id}">Детали</button>${canEdit?`<button data-edit-appointment="${a.id}">Редактировать</button><button data-cancel="${a.id}">Отменить</button>`:''}</div>`
+    const canDone=a.status==='booked';
+    const canPay=a.status==='booked'||a.status==='done';
+    return `<div class="item"><b>${esc(a.client_name)}</b><small>${esc(a.service_title||'Услуга не выбрана')} · ${new Date(a.starts_at).toLocaleString('ru-RU')} — ${new Date(a.ends_at).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})}</small><small>Статус: <b>${esc(statusRu(a.status))}</b>${a.paid_amount?` · оплачено ${Number(a.paid_amount).toLocaleString('ru-RU')} ₽`:''}</small>${a.notes?`<small>Заметка: ${esc(a.notes)}</small>`:''}<button data-details="${a.id}">Детали</button>${canEdit?`<button data-edit-appointment="${a.id}">Редактировать</button>`:''}${canDone?`<button data-done="${a.id}">Завершить</button>`:''}${canEdit?`<button data-shift="${a.id}" data-min="30">+30 мин</button><button data-shift="${a.id}" data-min="60">+1 час</button><button data-shift="${a.id}" data-min="1440">+1 день</button>`:''}${canPay?`<button data-pay="${a.id}">Оплата</button>`:''}<button data-repeat="${a.id}">Повторить</button>${canEdit?`<button data-use-mats="${a.id}">Расходники</button><button data-cancel="${a.id}">Отменить</button>`:''}</div>`
   }).join(''):'<div class="item">Записей пока нет.</div>';
+
   document.querySelectorAll('[data-details]').forEach(b=>b.onclick=()=>{
-    const a=appointments.find(x=>String(x.id)===b.dataset.details);if(a)alert(`Клиент: ${a.client_name}\nУслуга: ${a.service_title||'—'}\nНачало: ${new Date(a.starts_at).toLocaleString('ru-RU')}\nОкончание: ${new Date(a.ends_at).toLocaleString('ru-RU')}\nСтатус: ${statusRu(a.status)}\nЗаметки: ${a.notes||'—'}`)
+    const a=appointments.find(x=>String(x.id)===b.dataset.details);if(a)alert(`Клиент: ${a.client_name}\nУслуга: ${a.service_title||'—'}\nНачало: ${new Date(a.starts_at).toLocaleString('ru-RU')}\nОкончание: ${new Date(a.ends_at).toLocaleString('ru-RU')}\nСтатус: ${statusRu(a.status)}\nОплачено: ${a.paid_amount||0} ₽\nЗаметки: ${a.notes||'—'}`)
   });
   document.querySelectorAll('[data-edit-appointment]').forEach(b=>b.onclick=()=>{
     const a=appointments.find(x=>String(x.id)===b.dataset.editAppointment);if(!a)return;
@@ -154,10 +203,35 @@ async function loadAppointments(){
     $('appointmentEnd').value=new Date(en-en.getTimezoneOffset()*60000).toISOString().slice(0,16);
     $('appointmentNotes').value=a.notes||'';$('appointmentForm').classList.remove('hidden');
   });
+  document.querySelectorAll('[data-done]').forEach(b=>b.onclick=async()=>{
+    if(!confirm('Отметить запись выполненной?'))return;
+    try{await api(`/api/appointments/${b.dataset.done}/done`,{method:'PATCH'});loadAppointments();loadMe();notice('Запись завершена')}catch(e){notice(e.message)}
+  });
+  document.querySelectorAll('[data-shift]').forEach(b=>b.onclick=async()=>{
+    try{await api(`/api/appointments/${b.dataset.shift}/shift`,{method:'PATCH',body:JSON.stringify({minutes:Number(b.dataset.min)})});loadAppointments();notice('Запись перенесена')}catch(e){notice(e.message)}
+  });
+  document.querySelectorAll('[data-repeat]').forEach(b=>b.onclick=async()=>{
+    const weeks=prompt('Через сколько недель повторить?', '4');
+    if(!weeks)return;
+    try{await api(`/api/appointments/${b.dataset.repeat}/repeat`,{method:'POST',body:JSON.stringify({weeks:Number(weeks)})});loadAppointments();notice('Запись повторена')}catch(e){notice(e.message)}
+  });
+  document.querySelectorAll('[data-pay]').forEach(b=>b.onclick=async()=>{
+    const amount=prompt('Сумма оплаты, ₽','0');
+    if(!amount)return;
+    const method=prompt('Способ оплаты (cash/card/transfer)','cash')||'cash';
+    try{await api(`/api/appointments/${b.dataset.pay}/pay`,{method:'POST',body:JSON.stringify({amount:Number(amount),method})});loadAppointments();loadMe();notice('Оплата учтена')}catch(e){notice(e.message)}
+  });
+  document.querySelectorAll('[data-use-mats]').forEach(b=>b.onclick=async()=>{
+    const mid=prompt('ID расходника'); if(!mid)return;
+    const qty=prompt('Количество','1'); if(!qty)return;
+    try{await api(`/api/appointments/${b.dataset.useMats}/use-materials`,{method:'POST',body:JSON.stringify({items:[{material_id:Number(mid),quantity:Number(qty)}]})});notice('Расходники списаны')}catch(e){notice(e.message)}
+  });
   document.querySelectorAll('[data-cancel]').forEach(b=>b.onclick=async()=>{
+    if(!confirm('Отменить запись?'))return;
     try{await api(`/api/appointments/${b.dataset.cancel}/cancel`,{method:'PATCH'});loadAppointments();notice('Запись отменена')}catch(e){notice(e.message)}
   });
 }
+$('apptFilterBtn').onclick=()=>loadAppointments();
 $('addAppointment').onclick=()=>{
   $('appointmentId').value='';$('appointmentForm').classList.toggle('hidden');
   const d=new Date(Date.now()+3600000);d.setMinutes(0,0,0);
@@ -177,10 +251,10 @@ $('saveAppointment').onclick=async()=>{
 
 async function loadMaterials(){
   materials=await api('/api/materials');
-  $('materialsList').innerHTML=materials.length?materials.map(m=>`<div class="item"><b>${esc(m.name)}</b><small>${esc(m.unit)} · остаток ${m.quantity} · ${m.price_per_unit} ₽/ед.</small><button data-edit-material="${m.id}">Редактировать</button><button data-del-material="${m.id}">Удалить</button></div>`).join(''):'<div class="item">Расходников нет.</div>';
+  $('materialsList').innerHTML=materials.length?materials.map(m=>`<div class="item"><b>${esc(m.name)}</b><small>${esc(m.unit)} · остаток ${m.quantity} · ${m.price_per_unit} ₽/ед.${m.min_quantity?` · мин. ${m.min_quantity}`:''}</small><button data-edit-material="${m.id}">Редактировать</button><button data-del-material="${m.id}">Удалить</button></div>`).join(''):'<div class="item">Расходников нет.</div>';
   document.querySelectorAll('[data-edit-material]').forEach(b=>b.onclick=()=>{
     const m=materials.find(x=>String(x.id)===b.dataset.editMaterial);if(!m)return;
-    $('materialId').value=m.id;$('materialName').value=m.name||'';$('materialUnit').value=m.unit||'';$('materialQty').value=m.quantity||0;$('materialPrice').value=m.price_per_unit||0;
+    $('materialId').value=m.id;$('materialName').value=m.name||'';$('materialUnit').value=m.unit||'';$('materialQty').value=m.quantity||0;$('materialPrice').value=m.price_per_unit||0;$('materialMin').value=m.min_quantity||0;
     $('materialForm').classList.remove('hidden');
   });
   document.querySelectorAll('[data-del-material]').forEach(b=>b.onclick=async()=>{
@@ -192,12 +266,18 @@ $('cancelMaterial').onclick=()=>$('materialForm').classList.add('hidden');
 $('saveMaterial').onclick=async()=>{
   try{
     const id=$('materialId').value;
-    const body={name:$('materialName').value,unit:$('materialUnit').value,quantity:Number($('materialQty').value||0),price_per_unit:Number($('materialPrice').value||0)};
+    const body={name:$('materialName').value,unit:$('materialUnit').value,quantity:Number($('materialQty').value||0),price_per_unit:Number($('materialPrice').value||0),min_quantity:Number($('materialMin').value||0)};
     if(id)await api('/api/materials/'+id,{method:'PUT',body:JSON.stringify(body)});
     else await api('/api/materials',{method:'POST',body:JSON.stringify(body)});
     $('materialForm').classList.add('hidden');await loadMaterials();notice(id?'Расходник обновлён':'Расходник добавлен');
   }catch(e){notice(e.message)}
 };
+
+const days=['Пн','Вт','Ср','Чт','Пт','Сб','Вс'];
+function initWorkHours(){
+  const box=$('workHours');if(!box)return;if(box.dataset.ready)return;box.dataset.ready='1';
+  box.innerHTML=days.map(d=>`<div class="work-row"><span>${d}</span><input data-wh-start="${d}" type="time" value="10:00"><input data-wh-end="${d}" type="time" value="20:00"></div>`).join('');
+}
 
 const betaGroups=[['Регистрация и вход',['Запуск бота и команда /start','Открытие Mini App через Telegram','Регистрация нового пользователя','Повторный вход в существующий аккаунт','Вход с другого устройства']],['Профиль мастера',['Изменение имени и фотографии','Добавление контактных данных','Настройка рабочего графика','Сохранение изменений профиля']],['Категории и услуги',['Просмотр готовых категорий','Добавление собственной категории','Редактирование категории','Добавление услуги','Изменение цены и длительности услуги','Удаление услуги']],['Клиенты',['Добавление клиента','Редактирование карточки клиента','Поиск клиента','Просмотр истории посещений','Удаление клиента']],['Записи и календарь',['Создание записи','Перенос записи','Отмена записи','Проверка пересечения записей','Отображение календаря','Отображение свободного времени']],['Подписки и оплата',['Отображение пробного периода','Отображение тарифов','Покупка подписки через Stars','Обработка успешной оплаты','Обработка отменённой оплаты','Продление и окончание подписки']],['Уведомления и дополнительные функции',['Уведомления о записях','Работа промокодов','Реферальная ссылка и начисление бонуса','Подарочная подписка','Обращение в поддержку']],['ИИ и аналитика',['Открытие аналитики','Отображение статистики','Анализ выручки и загрузки','Анализ популярных услуг','Корректность рекомендаций ИИ']],['Безопасность и стабильность',['Нет доступа к чужим клиентам и записям','Сохранность данных после перезапуска','Работа на iPhone','Работа на Android','Работа через браузер','Отсутствие критических ошибок']]];
 let betaInitialized=false;
@@ -257,12 +337,38 @@ async function loadMasterProfile(){
     const map={masterName:'display_name',masterStudio:'studio_name',masterSpecialization:'specialization',masterCity:'city',masterPhone:'phone',masterPhoto:'photo_url',masterDescription:'description',masterAddress:'address'};
     for(const [id,key] of Object.entries(map))$(id).value=p[key]||'';
     for(const [id,key] of Object.entries({channelTelegram:'telegram',channelMax:'max',channelWhatsapp:'whatsapp',channelSms:'sms'}))$(id).checked=!!p.channels?.[key];
+    $('masterTz').value=p.tz_offset||3;
+    $('masterDefaultReminder').value=p.default_reminder_channel||'telegram';
+    $('masterDefaultMinutes').value=p.default_reminder_minutes||60;
+    const wh=p.work_hours||{};
+    document.querySelectorAll('[data-wh-start]').forEach(i=>{const d=i.dataset.whStart;if(wh[d])i.value=wh[d].start||'10:00'});
+    document.querySelectorAll('[data-wh-end]').forEach(i=>{const d=i.dataset.whEnd;if(wh[d])i.value=wh[d].end||'20:00'});
   }catch(e){notice(e.message)}
 }
 $('saveMasterProfile').onclick=async()=>{
   try{
-    await api('/api/profile',{method:'PUT',body:JSON.stringify({display_name:$('masterName').value,studio_name:$('masterStudio').value,specialization:$('masterSpecialization').value,city:$('masterCity').value,phone:$('masterPhone').value,address:$('masterAddress').value,photo_url:$('masterPhoto').value,description:$('masterDescription').value,channels:{telegram:$('channelTelegram').checked,max:$('channelMax').checked,whatsapp:$('channelWhatsapp').checked,sms:$('channelSms').checked}})});
+    const wh={};
+    document.querySelectorAll('[data-wh-start]').forEach(i=>{const d=i.dataset.whStart;wh[d]={start:i.value}});
+    document.querySelectorAll('[data-wh-end]').forEach(i=>{const d=i.dataset.whEnd;wh[d]=(wh[d]||{});wh[d].end=i.value});
+    await api('/api/profile',{method:'PUT',body:JSON.stringify({
+      display_name:$('masterName').value,studio_name:$('masterStudio').value,
+      specialization:$('masterSpecialization').value,city:$('masterCity').value,
+      phone:$('masterPhone').value,address:$('masterAddress').value,
+      photo_url:$('masterPhoto').value,description:$('masterDescription').value,
+      channels:{telegram:$('channelTelegram').checked,max:$('channelMax').checked,whatsapp:$('channelWhatsapp').checked,sms:$('channelSms').checked},
+      tz_offset:Number($('masterTz').value||3),
+      work_hours:wh,
+      default_reminder_channel:$('masterDefaultReminder').value,
+      default_reminder_minutes:Number($('masterDefaultMinutes').value||60)
+    })});
     notice('Анкета мастера сохранена');
+  }catch(e){notice(e.message)}
+};
+
+$('loadAudit').onclick=async()=>{
+  try{
+    const rows=await api('/api/audit');
+    $('auditList').innerHTML=rows.length?rows.map(r=>`<div class="item"><b>${esc(r.action)} · ${esc(r.entity)} ${r.entity_id?'#'+r.entity_id:''}</b><small>${esc(r.created_at)}${r.details?` · ${esc(r.details)}`:''}</small></div>`).join(''):'Действий пока нет';
   }catch(e){notice(e.message)}
 };
 
