@@ -66,9 +66,21 @@ class MaterialIn(BaseModel):
     unit: str = Field(default="шт.", max_length=20)
     quantity: float = Field(default=0, ge=0)
     price_per_unit: int = Field(default=0, ge=0)
+    min_quantity: float = Field(default=0, ge=0)
+
+async def audit(db, owner_id: int, action: str, entity: str, entity_id: int | None = None, details: str = ""):
+    if not settings.audit_enabled:
+        return
+    try:
+        await db.execute(
+            "INSERT INTO audit_log(owner_id,action,entity,entity_id,details) VALUES(?,?,?,?,?)",
+            (owner_id, action, entity, entity_id, details[:500]),
+        )
+    except Exception:
+        pass
 
 def build_api(bot):
-    app = FastAPI(title="BeautySlot API", version="1.0.0")
+    app = FastAPI(title="BeautySlot API", version="1.1.0")
 
     @app.exception_handler(Exception)
     async def unhandled(request: Request, exc: Exception):
@@ -95,6 +107,10 @@ def build_api(bot):
                 "SELECT COUNT(*) n FROM services WHERE owner_id=? AND active=1", (user["id"],)
             )
             services = (await cur.fetchone())["n"]
+            cur = await db.execute(
+                "SELECT COUNT(*) n FROM reminders WHERE owner_id=? AND status='pending'", (user["id"],)
+            )
+            pending_reminders = (await cur.fetchone())["n"]
         return {
             "id": user["id"],
             "telegram_id": user["telegram_id"],
@@ -104,6 +120,7 @@ def build_api(bot):
             "clients": clients,
             "today_appointments": today,
             "services": services,
+            "pending_reminders": pending_reminders,
             "is_admin": user["telegram_id"] in settings.admin_ids,
         }
 
@@ -123,9 +140,14 @@ def build_api(bot):
                 "description": "",
                 "address": "",
                 "channels": {"telegram": False, "max": False, "whatsapp": False, "sms": False},
+                "tz_offset": settings.default_tz_offset,
+                "work_hours": {},
+                "default_reminder_channel": "telegram",
+                "default_reminder_minutes": 60,
             }
         data = dict(row)
         data["channels"] = json.loads(data.pop("channels_json") or "{}")
+        data["work_hours"] = json.loads(data.pop("work_hours_json") or "{}")
         return data
 
     @app.put("/api/profile")
@@ -145,14 +167,31 @@ def build_api(bot):
             raise HTTPException(400, "Укажите имя мастера")
         channels = payload.get("channels") or {}
         channels = {k: bool(channels.get(k)) for k in ("telegram", "max", "whatsapp", "sms")}
+        tz_offset = int(payload.get("tz_offset", settings.default_tz_offset) or settings.default_tz_offset)
+        work_hours = payload.get("work_hours") or {}
+        default_channel = str(payload.get("default_reminder_channel", "telegram"))
+        if default_channel not in {"telegram", "max", "whatsapp", "sms"}:
+            default_channel = "telegram"
+        try:
+            default_minutes = int(payload.get("default_reminder_minutes", 60))
+        except Exception:
+            default_minutes = 60
+        if default_minutes < 5 or default_minutes > 10080:
+            default_minutes = 60
         async with db_connection() as db:
             await db.execute(
-                "INSERT INTO master_profiles(user_id,display_name,studio_name,specialization,city,phone,photo_url,description,address,channels_json) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET "
+                "INSERT INTO master_profiles("
+                "user_id,display_name,studio_name,specialization,city,phone,photo_url,description,address,"
+                "channels_json,tz_offset,work_hours_json,default_reminder_channel,default_reminder_minutes"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(user_id) DO UPDATE SET "
                 "display_name=excluded.display_name,studio_name=excluded.studio_name,"
                 "specialization=excluded.specialization,city=excluded.city,phone=excluded.phone,"
                 "photo_url=excluded.photo_url,description=excluded.description,"
-                "address=excluded.address,channels_json=excluded.channels_json",
+                "address=excluded.address,channels_json=excluded.channels_json,"
+                "tz_offset=excluded.tz_offset,work_hours_json=excluded.work_hours_json,"
+                "default_reminder_channel=excluded.default_reminder_channel,"
+                "default_reminder_minutes=excluded.default_reminder_minutes",
                 (
                     user["id"],
                     values["display_name"],
@@ -164,11 +203,16 @@ def build_api(bot):
                     values["description"],
                     values["address"],
                     json.dumps(channels),
+                    tz_offset,
+                    json.dumps(work_hours, ensure_ascii=False),
+                    default_channel,
+                    default_minutes,
                 ),
             )
             await db.execute(
                 "UPDATE users SET full_name=? WHERE id=?", (values["display_name"], user["id"])
             )
+            await audit(db, user["id"], "update", "profile", user["id"])
             await db.commit()
         return {"ok": True}
 
@@ -195,6 +239,7 @@ def build_api(bot):
                         "INSERT INTO client_contacts(client_id,channel,value) VALUES(?,?,?)",
                         (client_id, channel, value),
                     )
+            await audit(db, user["id"], "update_contacts", "client", client_id)
             await db.commit()
         return {"ok": True}
 
@@ -210,6 +255,62 @@ def build_api(bot):
                 "SELECT channel,value FROM client_contacts WHERE client_id=?", (client_id,)
             )
             return {r["channel"]: r["value"] for r in await cur.fetchall()}
+
+    @app.patch("/api/clients/{client_id}/meta")
+    async def update_client_meta(client_id: int, payload: dict, user=Depends(active_user)):
+        tags = payload.get("tags")
+        debt = payload.get("debt_amount")
+        async with db_connection() as db:
+            cur = await db.execute(
+                "SELECT id FROM clients WHERE id=? AND owner_id=?", (client_id, user["id"])
+            )
+            if not await cur.fetchone():
+                raise HTTPException(404, "Клиент не найден")
+            if tags is not None:
+                if isinstance(tags, list):
+                    tags = ",".join(str(t).strip()[:40] for t in tags if str(t).strip())
+                else:
+                    tags = str(tags).strip()[:400]
+                await db.execute("UPDATE clients SET tags=? WHERE id=?", (tags, client_id))
+            if debt is not None:
+                try:
+                    debt_val = max(0, int(debt))
+                except Exception:
+                    raise HTTPException(400, "Некорректная сумма долга")
+                await db.execute("UPDATE clients SET debt_amount=? WHERE id=?", (debt_val, client_id))
+            await audit(db, user["id"], "update_meta", "client", client_id)
+            await db.commit()
+        return {"ok": True}
+
+    @app.get("/api/clients/{client_id}/history")
+    async def client_history(client_id: int, user=Depends(active_user)):
+        async with db_connection() as db:
+            cur = await db.execute(
+                "SELECT id FROM clients WHERE id=? AND owner_id=?", (client_id, user["id"])
+            )
+            if not await cur.fetchone():
+                raise HTTPException(404, "Клиент не найден")
+            cur = await db.execute(
+                "SELECT a.id,a.starts_at,a.ends_at,a.status,a.notes,a.paid_amount,s.title service_title "
+                "FROM appointments a LEFT JOIN services s ON s.id=a.service_id "
+                "WHERE a.client_id=? AND a.owner_id=? ORDER BY a.starts_at DESC LIMIT 100",
+                (client_id, user["id"]),
+            )
+            visits = [dict(r) for r in await cur.fetchall()]
+            cur = await db.execute(
+                "SELECT COUNT(*) n, COALESCE(SUM(paid_amount),0) total FROM appointments "
+                "WHERE client_id=? AND owner_id=? AND status='done'",
+                (client_id, user["id"]),
+            )
+            row = await cur.fetchone()
+            cur = await db.execute("SELECT debt_amount FROM clients WHERE id=?", (client_id,))
+            debt = (await cur.fetchone())["debt_amount"] if cur else 0
+        return {
+            "visits": visits,
+            "done_count": row["n"],
+            "total_paid": row["total"],
+            "debt_amount": debt or 0,
+        }
 
     @app.get("/api/referral")
     async def referral(user=Depends(current_user)):
@@ -235,17 +336,24 @@ def build_api(bot):
             raise HTTPException(400, "Название слишком короткое")
         async with db_connection() as db:
             await db.execute("INSERT INTO categories(owner_id,title) VALUES(?,?)", (user["id"], title))
+            await audit(db, user["id"], "create", "category", None, title)
             await db.commit()
         return {"ok": True}
 
     @app.get("/api/clients")
-    async def clients(user=Depends(active_user)):
+    async def clients(q: str = "", user=Depends(active_user)):
         async with db_connection() as db:
-            cur = await db.execute(
-                "SELECT id,name,phone,notes,telegram_id,username,max_id,whatsapp,sms_phone,created_at "
-                "FROM clients WHERE owner_id=? ORDER BY name",
-                (user["id"],),
+            query = (
+                "SELECT id,name,phone,notes,telegram_id,username,max_id,whatsapp,sms_phone,tags,debt_amount,created_at "
+                "FROM clients WHERE owner_id=?"
             )
+            params = [user["id"]]
+            if q.strip():
+                like = f"%{q.strip()}%"
+                query += " AND (name LIKE ? OR phone LIKE ? OR CAST(id AS TEXT) LIKE ? OR username LIKE ?)"
+                params += [like, like, like, like]
+            query += " ORDER BY name"
+            cur = await db.execute(query, tuple(params))
             return [dict(r) for r in await cur.fetchall()]
 
     @app.post("/api/clients")
@@ -255,8 +363,10 @@ def build_api(bot):
                 "INSERT INTO clients(owner_id,name,phone,notes) VALUES(?,?,?,?)",
                 (user["id"], payload.name.strip(), payload.phone.strip(), payload.notes.strip()),
             )
+            cid = cur.lastrowid
+            await audit(db, user["id"], "create", "client", cid, payload.name)
             await db.commit()
-            return {"id": cur.lastrowid, "ok": True}
+            return {"id": cid, "ok": True}
 
     @app.put("/api/clients/{client_id}")
     async def update_client(client_id: int, payload: ClientIn, user=Depends(active_user)):
@@ -274,6 +384,8 @@ def build_api(bot):
             await db.commit()
             if not cur.rowcount:
                 raise HTTPException(404, "Клиент не найден")
+            await audit(db, user["id"], "update", "client", client_id)
+            await db.commit()
         return {"ok": True}
 
     @app.delete("/api/clients/{client_id}")
@@ -297,6 +409,7 @@ def build_api(bot):
             await db.execute(
                 "DELETE FROM clients WHERE id=? AND owner_id=?", (client_id, user["id"])
             )
+            await audit(db, user["id"], "delete", "client", client_id)
             await db.commit()
         return {"ok": True}
 
@@ -316,8 +429,10 @@ def build_api(bot):
                 "INSERT INTO services(owner_id,title,category,price,duration) VALUES(?,?,?,?,?)",
                 (user["id"], payload.title.strip(), payload.category, payload.price, payload.duration),
             )
+            sid = cur.lastrowid
+            await audit(db, user["id"], "create", "service", sid, payload.title)
             await db.commit()
-            return {"id": cur.lastrowid, "ok": True}
+            return {"id": sid, "ok": True}
 
     @app.put("/api/services/{service_id}")
     async def update_service(service_id: int, payload: ServiceIn, user=Depends(active_user)):
@@ -336,6 +451,8 @@ def build_api(bot):
             await db.commit()
             if not cur.rowcount:
                 raise HTTPException(404, "Услуга не найдена")
+            await audit(db, user["id"], "update", "service", service_id)
+            await db.commit()
         return {"ok": True}
 
     @app.delete("/api/services/{service_id}")
@@ -348,20 +465,62 @@ def build_api(bot):
             await db.commit()
             if not cur.rowcount:
                 raise HTTPException(404, "Услуга не найдена")
+            await audit(db, user["id"], "delete", "service", service_id)
+            await db.commit()
         return {"ok": True}
 
     @app.get("/api/appointments")
-    async def appointments(user=Depends(active_user)):
+    async def appointments(
+        period: str = "",
+        status: str = "",
+        client_id: int | None = None,
+        user=Depends(active_user),
+    ):
         async with db_connection() as db:
-            cur = await db.execute(
+            query = (
                 "SELECT a.id,a.client_id,c.name client_name,a.service_id,s.title service_title,"
-                "a.starts_at,a.ends_at,a.status,a.notes FROM appointments a "
+                "a.starts_at,a.ends_at,a.status,a.notes,a.paid_amount,a.paid_method "
+                "FROM appointments a "
                 "JOIN clients c ON c.id=a.client_id "
                 "LEFT JOIN services s ON s.id=a.service_id "
-                "WHERE a.owner_id=? ORDER BY a.starts_at DESC LIMIT 300",
-                (user["id"],),
+                "WHERE a.owner_id=?"
             )
+            params = [user["id"]]
+            if status:
+                query += " AND a.status=?"
+                params.append(status)
+            if client_id:
+                query += " AND a.client_id=?"
+                params.append(client_id)
+            now = datetime.utcnow()
+            if period == "today":
+                query += " AND date(a.starts_at)=date('now','localtime')"
+            elif period == "week":
+                query += " AND a.starts_at>=datetime('now','-7 days')"
+            elif period == "month":
+                query += " AND a.starts_at>=datetime('now','-30 days')"
+            elif period == "past":
+                query += " AND a.starts_at<datetime('now')"
+            query += " ORDER BY a.starts_at DESC LIMIT 500"
+            cur = await db.execute(query, tuple(params))
             return [dict(r) for r in await cur.fetchall()]
+
+    async def _insert_reminder(db, user_id, appointment_id, start_utc, minutes, channel, client, service, profile, tz_offset):
+        when_local = (start_utc + timedelta(hours=tz_offset)).strftime("%d.%m.%Y в %H:%M")
+        text_message = (
+            f"Здравствуйте, {client['name']}! Напоминаю о записи: "
+            f"{service['title'] if service else 'услуга'} — {when_local}. "
+            f"Мастер: {profile['display_name']}. "
+            f"Адрес: {profile['address'] or profile['city']}."
+        )
+        remind_at = (start_utc - timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S")
+        await db.execute(
+            "INSERT INTO reminders(owner_id,appointment_id,remind_at,channel,message) "
+            "VALUES(?,?,?,?,?) "
+            "ON CONFLICT(appointment_id,channel) DO UPDATE SET "
+            "remind_at=excluded.remind_at, message=excluded.message, status='pending', error=NULL",
+            (user_id, appointment_id, remind_at, channel, text_message),
+        )
 
     @app.post("/api/appointments")
     async def create_appointment(payload: AppointmentIn, user=Depends(active_user)):
@@ -444,21 +603,12 @@ def build_api(bot):
                     else None
                 )
                 service = await cur.fetchone() if cur else None
-                when_local = (start_utc + timedelta(hours=settings.tz_offset)).strftime("%d.%m.%Y в %H:%M")
-                text_message = (
-                    f"Здравствуйте, {client['name']}! Напоминаю о записи: "
-                    f"{service['title'] if service else 'услуга'} — {when_local}. "
-                    f"Мастер: {profile['display_name']}. "
-                    f"Адрес: {profile['address'] or profile['city']}."
+                tz_offset = int(profile["tz_offset"] or settings.default_tz_offset)
+                await _insert_reminder(
+                    db, user["id"], appointment_id, start_utc, minutes, channel,
+                    client, service, profile, tz_offset
                 )
-                remind_at = (start_utc - timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S")
-                await db.execute(
-                    "INSERT INTO reminders(owner_id,appointment_id,remind_at,channel,message) "
-                    "VALUES(?,?,?,?,?) "
-                    "ON CONFLICT(appointment_id,channel) DO UPDATE SET "
-                    "remind_at=excluded.remind_at, message=excluded.message, status='pending', error=NULL",
-                    (user["id"], appointment_id, remind_at, channel, text_message),
-                )
+            await audit(db, user["id"], "create", "appointment", appointment_id)
             await db.commit()
             return {"id": appointment_id, "ok": True}
 
@@ -482,6 +632,150 @@ def build_api(bot):
                 "UPDATE reminders SET status='cancelled' WHERE appointment_id=? AND owner_id=? AND status='pending'",
                 (appointment_id, user["id"]),
             )
+            await audit(db, user["id"], "cancel", "appointment", appointment_id)
+            await db.commit()
+        return {"ok": True}
+
+    @app.patch("/api/appointments/{appointment_id}/done")
+    async def done_appointment(appointment_id: int, user=Depends(active_user)):
+        async with db_connection() as db:
+            cur = await db.execute(
+                "SELECT status FROM appointments WHERE id=? AND owner_id=?",
+                (appointment_id, user["id"]),
+            )
+            row = await cur.fetchone()
+            if not row:
+                raise HTTPException(404, "Запись не найдена")
+            if row["status"] == "cancelled":
+                raise HTTPException(400, "Отменённую запись нельзя завершить")
+            await db.execute(
+                "UPDATE appointments SET status='done' WHERE id=? AND owner_id=?",
+                (appointment_id, user["id"]),
+            )
+            await db.execute(
+                "UPDATE reminders SET status='cancelled' WHERE appointment_id=? AND owner_id=? AND status='pending'",
+                (appointment_id, user["id"]),
+            )
+            await audit(db, user["id"], "done", "appointment", appointment_id)
+            await db.commit()
+        return {"ok": True}
+
+    @app.patch("/api/appointments/{appointment_id}/shift")
+    async def shift_appointment(appointment_id: int, payload: dict, user=Depends(active_user)):
+        try:
+            minutes = int(payload.get("minutes", 0))
+        except Exception:
+            raise HTTPException(400, "Некорректный сдвиг")
+        if minutes == 0:
+            raise HTTPException(400, "Сдвиг не может быть 0")
+        async with db_connection() as db:
+            cur = await db.execute(
+                "SELECT starts_at,ends_at,status FROM appointments WHERE id=? AND owner_id=?",
+                (appointment_id, user["id"]),
+            )
+            row = await cur.fetchone()
+            if not row:
+                raise HTTPException(404, "Запись не найдена")
+            if row["status"] != "booked":
+                raise HTTPException(400, "Эту запись уже нельзя переносить")
+            try:
+                s = datetime.fromisoformat(row["starts_at"].replace("Z", "+00:00"))
+                e = datetime.fromisoformat(row["ends_at"].replace("Z", "+00:00"))
+            except ValueError:
+                raise HTTPException(400, "Некорректные даты записи")
+            s2 = s + timedelta(minutes=minutes)
+            e2 = e + timedelta(minutes=minutes)
+            new_s = s2.isoformat()
+            new_e = e2.isoformat()
+            cur = await db.execute(
+                "SELECT id FROM appointments WHERE owner_id=? AND status='booked' AND id!=? "
+                "AND starts_at < ? AND ends_at > ?",
+                (user["id"], appointment_id, new_e, new_s),
+            )
+            if await cur.fetchone():
+                raise HTTPException(409, "Это время пересекается с другой записью")
+            await db.execute(
+                "UPDATE appointments SET starts_at=?,ends_at=? WHERE id=? AND owner_id=?",
+                (new_s, new_e, appointment_id, user["id"]),
+            )
+            await audit(db, user["id"], "shift", "appointment", appointment_id, f"{minutes} min")
+            await db.commit()
+        return {"ok": True, "starts_at": new_s, "ends_at": new_e}
+
+    @app.post("/api/appointments/{appointment_id}/repeat")
+    async def repeat_appointment(appointment_id: int, payload: dict, user=Depends(active_user)):
+        try:
+            weeks = int(payload.get("weeks", 4))
+        except Exception:
+            weeks = 4
+        if weeks < 1 or weeks > 52:
+            raise HTTPException(400, "Количество недель от 1 до 52")
+        async with db_connection() as db:
+            cur = await db.execute(
+                "SELECT * FROM appointments WHERE id=? AND owner_id=?",
+                (appointment_id, user["id"]),
+            )
+            row = await cur.fetchone()
+            if not row:
+                raise HTTPException(404, "Запись не найдена")
+            try:
+                s = datetime.fromisoformat(row["starts_at"].replace("Z", "+00:00"))
+                e = datetime.fromisoformat(row["ends_at"].replace("Z", "+00:00"))
+            except ValueError:
+                raise HTTPException(400, "Некорректные даты записи")
+            new_s = (s + timedelta(weeks=weeks)).isoformat()
+            new_e = (e + timedelta(weeks=weeks)).isoformat()
+            cur = await db.execute(
+                "SELECT id FROM appointments WHERE owner_id=? AND status='booked' "
+                "AND starts_at < ? AND ends_at > ?",
+                (user["id"], new_e, new_s),
+            )
+            if await cur.fetchone():
+                raise HTTPException(409, "Новое время пересекается с другой записью")
+            cur = await db.execute(
+                "INSERT INTO appointments(owner_id,client_id,service_id,starts_at,ends_at,notes) "
+                "VALUES(?,?,?,?,?,?)",
+                (
+                    user["id"],
+                    row["client_id"],
+                    row["service_id"],
+                    new_s,
+                    new_e,
+                    row["notes"] or "",
+                ),
+            )
+            new_id = cur.lastrowid
+            await audit(db, user["id"], "repeat", "appointment", new_id, f"from #{appointment_id} +{weeks}w")
+            await db.commit()
+        return {"id": new_id, "ok": True}
+
+    @app.post("/api/appointments/{appointment_id}/pay")
+    async def pay_appointment(appointment_id: int, payload: dict, user=Depends(active_user)):
+        try:
+            amount = int(payload.get("amount", 0))
+        except Exception:
+            raise HTTPException(400, "Некорректная сумма")
+        if amount < 0:
+            raise HTTPException(400, "Сумма не может быть отрицательной")
+        method = str(payload.get("method", "")).strip()[:40] or "cash"
+        async with db_connection() as db:
+            cur = await db.execute(
+                "SELECT client_id FROM appointments WHERE id=? AND owner_id=?",
+                (appointment_id, user["id"]),
+            )
+            row = await cur.fetchone()
+            if not row:
+                raise HTTPException(404, "Запись не найдена")
+            await db.execute(
+                "UPDATE appointments SET paid_amount=paid_amount+?, paid_method=? WHERE id=? AND owner_id=?",
+                (amount, method, appointment_id, user["id"]),
+            )
+            await db.execute(
+                "INSERT INTO client_payments(owner_id,appointment_id,client_id,amount,method,note) "
+                "VALUES(?,?,?,?,?,?)",
+                (user["id"], appointment_id, row["client_id"], amount, method, str(payload.get("note", ""))[:300]),
+            )
+            await audit(db, user["id"], "pay", "appointment", appointment_id, f"{amount} {method}")
             await db.commit()
         return {"ok": True}
 
@@ -528,6 +822,7 @@ def build_api(bot):
                     user["id"],
                 ),
             )
+            await audit(db, user["id"], "update", "appointment", appointment_id)
             await db.commit()
         return {"ok": True}
 
@@ -844,18 +1139,6 @@ def build_api(bot):
             await db.commit()
         return {"ok": True, "prices": prices}
 
-    @app.get("/api/admin/backups")
-    async def list_backups(user=Depends(current_user)):
-        if user["telegram_id"] not in settings.admin_ids:
-            raise HTTPException(403, "Доступ запрещён")
-        if not os.path.isdir(settings.backup_dir):
-            return {"files": []}
-        files = sorted(
-            (f for f in os.listdir(settings.backup_dir) if f.endswith(".db.enc")),
-            reverse=True,
-        )
-        return {"files": files[:50]}
-
     @app.get("/api/prices")
     async def public_prices(user=Depends(current_user)):
         async with db_connection() as db:
@@ -877,17 +1160,20 @@ def build_api(bot):
     async def create_material(payload: MaterialIn, user=Depends(active_user)):
         async with db_connection() as db:
             cur = await db.execute(
-                "INSERT INTO materials(owner_id,name,unit,quantity,price_per_unit) VALUES(?,?,?,?,?)",
+                "INSERT INTO materials(owner_id,name,unit,quantity,price_per_unit,min_quantity) VALUES(?,?,?,?,?,?)",
                 (
                     user["id"],
                     payload.name.strip(),
                     payload.unit.strip() or "шт.",
                     payload.quantity,
                     payload.price_per_unit,
+                    payload.min_quantity,
                 ),
             )
+            mid = cur.lastrowid
+            await audit(db, user["id"], "create", "material", mid, payload.name)
             await db.commit()
-            return {"id": cur.lastrowid, "ok": True}
+            return {"id": mid, "ok": True}
 
     @app.put("/api/materials/{material_id}")
     async def update_material(
@@ -895,15 +1181,34 @@ def build_api(bot):
     ):
         async with db_connection() as db:
             cur = await db.execute(
-                "UPDATE materials SET name=?,unit=?,quantity=?,price_per_unit=? WHERE id=? AND owner_id=?",
+                "UPDATE materials SET name=?,unit=?,quantity=?,price_per_unit=?,min_quantity=? WHERE id=? AND owner_id=?",
                 (
                     payload.name.strip(),
                     payload.unit.strip() or "шт.",
                     payload.quantity,
                     payload.price_per_unit,
+                    payload.min_quantity,
                     material_id,
                     user["id"],
                 ),
+            )
+            await db.commit()
+            if not cur.rowcount:
+                raise HTTPException(404, "Расходник не найден")
+            await audit(db, user["id"], "update", "material", material_id)
+            await db.commit()
+        return {"ok": True}
+
+    @app.patch("/api/materials/{material_id}/min")
+    async def update_material_min(material_id: int, payload: dict, user=Depends(active_user)):
+        try:
+            min_qty = max(0, float(payload.get("min_quantity", 0)))
+        except Exception:
+            raise HTTPException(400, "Некорректный порог")
+        async with db_connection() as db:
+            cur = await db.execute(
+                "UPDATE materials SET min_quantity=? WHERE id=? AND owner_id=?",
+                (min_qty, material_id, user["id"]),
             )
             await db.commit()
             if not cur.rowcount:
@@ -919,6 +1224,8 @@ def build_api(bot):
             await db.commit()
             if not cur.rowcount:
                 raise HTTPException(404, "Расходник не найден")
+            await audit(db, user["id"], "delete", "material", material_id)
+            await db.commit()
         return {"ok": True}
 
     @app.post("/api/materials/{material_id}/use")
@@ -929,7 +1236,7 @@ def build_api(bot):
         appointment_id = payload.get("appointment_id")
         async with db_connection() as db:
             cur = await db.execute(
-                "SELECT quantity FROM materials WHERE id=? AND owner_id=?",
+                "SELECT name,quantity,min_quantity,unit FROM materials WHERE id=? AND owner_id=?",
                 (material_id, user["id"]),
             )
             row = await cur.fetchone()
@@ -944,113 +1251,219 @@ def build_api(bot):
                 "INSERT INTO material_usage(owner_id,material_id,appointment_id,quantity) VALUES(?,?,?,?)",
                 (user["id"], material_id, appointment_id, qty),
             )
+            await audit(db, user["id"], "use", "material", material_id, f"{qty} {row['unit']}")
+            await db.commit()
+            new_qty = row["quantity"] - qty
+            if settings.low_stock_notify and bot and new_qty <= (row["min_quantity"] or 0):
+                try:
+                    cur = await db.execute("SELECT telegram_id FROM users WHERE id=?", (user["id"],))
+                    u = await cur.fetchone()
+                    if u:
+                        await bot.send_message(
+                            u["telegram_id"],
+                            f"⚠️ Расходник <b>{row['name']}</b> заканчивается: осталось {new_qty} {row['unit']}.",
+                        )
+                except Exception:
+                    log.exception("Low stock notify failed")
+        return {"ok": True, "remaining": new_qty}
+
+    @app.post("/api/appointments/{appointment_id}/use-materials")
+    async def use_materials_for_appointment(appointment_id: int, payload: dict, user=Depends(active_user)):
+        items = payload.get("items") or []
+        if not isinstance(items, list) or not items:
+            raise HTTPException(400, "Нет позиций для списания")
+        async with db_connection() as db:
+            cur = await db.execute(
+                "SELECT id FROM appointments WHERE id=? AND owner_id=?",
+                (appointment_id, user["id"]),
+            )
+            if not await cur.fetchone():
+                raise HTTPException(404, "Запись не найдена")
+            for it in items:
+                try:
+                    mid = int(it["material_id"])
+                    qty = float(it["quantity"])
+                except Exception:
+                    continue
+                if qty <= 0:
+                    continue
+                cur = await db.execute(
+                    "SELECT name,quantity,min_quantity,unit FROM materials WHERE id=? AND owner_id=?",
+                    (mid, user["id"]),
+                )
+                row = await cur.fetchone()
+                if not row:
+                    continue
+                if row["quantity"] < qty:
+                    raise HTTPException(409, f"На складе осталось {row['quantity']} ({row['name']})")
+                await db.execute("UPDATE materials SET quantity=quantity-? WHERE id=?", (qty, mid))
+                await db.execute(
+                    "INSERT INTO material_usage(owner_id,material_id,appointment_id,quantity) VALUES(?,?,?,?)",
+                    (user["id"], mid, appointment_id, qty),
+                )
+            await audit(db, user["id"], "use_materials", "appointment", appointment_id)
             await db.commit()
         return {"ok": True}
 
     @app.get("/api/analytics")
-    async def analytics(user=Depends(active_user)):
+    async def analytics(
+        period: str = "30",
+        date_from: str = "",
+        date_to: str = "",
+        user=Depends(active_user),
+    ):
         async with db_connection() as db:
-            cur = await db.execute(
-                "SELECT COUNT(*) n FROM appointments WHERE owner_id=? AND status='booked' "
-                "AND starts_at>=datetime('now','-30 days')",
-                (user["id"],),
-            )
-            appointments_count = (await cur.fetchone())["n"]
-            cur = await db.execute(
-                "SELECT COUNT(*) n FROM clients WHERE owner_id=?", (user["id"],)
-            )
-            clients_count = (await cur.fetchone())["n"]
-            cur = await db.execute(
-                "SELECT COUNT(*) n FROM services WHERE owner_id=? AND active=1", (user["id"],)
-            )
-            services_count = (await cur.fetchone())["n"]
-            cur = await db.execute(
-                "SELECT COALESCE(SUM(s.price),0) total FROM appointments a "
-                "LEFT JOIN services s ON s.id=a.service_id "
-                "WHERE a.owner_id=? AND a.status='booked' AND a.starts_at>=datetime('now','-30 days')",
-                (user["id"],),
-            )
-            revenue_estimate = (await cur.fetchone())["total"]
-        return {
-            "period_days": 30,
-            "appointments": appointments_count,
-            "clients": clients_count,
-            "active_services": services_count,
-            "estimated_revenue": revenue_estimate,
-            "note": "Оценка по стоимости услуг в активных записях, не является бухгалтерской выручкой.",
-        }
+            now = datetime.utcnow()
+            if period == "7":
+                since = (now - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
+                until = None
+                period_days = 7
+            elif period == "90":
+                since = (now - timedelta(days=90)).strftime("%Y-%m-%d %H:%M:%S")
+                until = None
+                period_days = 90
+            elif period == "all":
+                since = None
+                until = None
+                period_days = None
+            elif period == "custom" and date_from and date_to:
+                try:
+                    df = datetime.fromisoformat(date_from)
+                    dt = datetime.fromisoformat(date_to)
+                except ValueError:
+                    raise HTTPException(400, "Некорректный диапазон дат")
+                since = df.strftime("%Y-%m-%d %H:%M:%S")
+                until = dt.strftime("%Y-%m-%d %H:%M:%S")
+                period_days = (dt - df).days
+            else:
+                since = (now - timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S")
+                until = None
+                period_days = 30
 
-    @app.post("/api/ai-analysis")
-    async def ai_analysis(user=Depends(active_user)):
-        if not settings.groq_api_key:
-            raise HTTPException(
-                503, "ИИ-аналитика не настроена: добавьте GROQ_API_KEY в Environment"
-            )
-        async with db_connection() as db:
+            where = "owner_id=?"
+            params = [user["id"]]
+            if since:
+                where += " AND starts_at>=?"
+                params.append(since)
+            if until:
+                where += " AND starts_at<=?"
+                params.append(until)
+
             cur = await db.execute(
-                "SELECT COUNT(*) n FROM appointments WHERE owner_id=? AND status='booked' "
-                "AND starts_at>=datetime('now','-30 days')",
-                (user["id"],),
+                f"SELECT COUNT(*) n FROM appointments WHERE {where} AND status='booked'",
+                tuple(params),
             )
-            appt = (await cur.fetchone())["n"]
+            appointments_booked = (await cur.fetchone())["n"]
+            cur = await db.execute(
+                f"SELECT COUNT(*) n FROM appointments WHERE {where} AND status='done'",
+                tuple(params),
+            )
+            appointments_done = (await cur.fetchone())["n"]
+            cur = await db.execute(
+                f"SELECT COUNT(*) n FROM appointments WHERE {where} AND status='cancelled'",
+                tuple(params),
+            )
+            appointments_cancelled = (await cur.fetchone())["n"]
+            cur = await db.execute(
+                f"SELECT COALESCE(SUM(s.price),0) total FROM appointments a "
+                f"LEFT JOIN services s ON s.id=a.service_id WHERE a.{where} AND a.status IN ('booked','done')",
+                tuple(params),
+            )
+            estimated_revenue = (await cur.fetchone())["total"]
+            cur = await db.execute(
+                f"SELECT COALESCE(SUM(paid_amount),0) total FROM appointments WHERE {where}",
+                tuple(params),
+            )
+            paid_revenue = (await cur.fetchone())["total"]
+            cur = await db.execute(
+                f"SELECT s.title,COUNT(*) n FROM appointments a JOIN services s ON s.id=a.service_id "
+                f"WHERE a.{where} AND a.status IN ('booked','done') GROUP BY s.id ORDER BY n DESC LIMIT 5",
+                tuple(params),
+            )
+            popular_services = [dict(r) for r in await cur.fetchall()]
+            cur = await db.execute(
+                f"SELECT c.name,COUNT(*) n,COALESCE(SUM(a.paid_amount),0) paid FROM appointments a "
+                f"JOIN clients c ON c.id=a.client_id WHERE a.{where} AND a.status IN ('booked','done') "
+                f"GROUP BY c.id ORDER BY n DESC LIMIT 5",
+                tuple(params),
+            )
+            top_clients = [dict(r) for r in await cur.fetchall()]
+
+            # Расходники за период
+            mu_where = "u.owner_id=?"
+            mu_params = [user["id"]]
+            if since:
+                mu_where += " AND u.created_at>=?"
+                mu_params.append(since)
+            if until:
+                mu_where += " AND u.created_at<=?"
+                mu_params.append(until)
+            cur = await db.execute(
+                f"SELECT m.name,m.unit,COALESCE(SUM(u.quantity),0) qty,"
+                f"COALESCE(SUM(u.quantity*m.price_per_unit),0) cost "
+                f"FROM material_usage u JOIN materials m ON m.id=u.material_id "
+                f"WHERE {mu_where} GROUP BY m.id ORDER BY cost DESC LIMIT 10",
+                tuple(mu_params),
+            )
+            materials_used = [dict(r) for r in await cur.fetchall()]
+            materials_cost = sum(int(r["cost"] or 0) for r in materials_used)
+
             cur = await db.execute(
                 "SELECT COUNT(*) n FROM clients WHERE owner_id=?", (user["id"],)
             )
             clients_total = (await cur.fetchone())["n"]
             cur = await db.execute(
-                "SELECT COALESCE(SUM(s.price),0) total FROM appointments a "
-                "LEFT JOIN services s ON s.id=a.service_id "
-                "WHERE a.owner_id=? AND a.status='booked' AND a.starts_at>=datetime('now','-30 days')",
+                "SELECT COALESCE(SUM(debt_amount),0) total FROM clients WHERE owner_id=?",
                 (user["id"],),
             )
-            revenue = (await cur.fetchone())["total"]
+            debt_total = (await cur.fetchone())["total"]
+
             cur = await db.execute(
-                "SELECT s.title,COUNT(*) n FROM appointments a "
-                "JOIN services s ON s.id=a.service_id "
-                "WHERE a.owner_id=? AND a.status='booked' AND a.starts_at>=datetime('now','-30 days') "
-                "GROUP BY s.id ORDER BY n DESC LIMIT 5",
+                "SELECT COALESCE(SUM(paid_amount),0) total FROM appointments WHERE owner_id=? AND status='done'",
                 (user["id"],),
             )
-            popular = [dict(r) for r in await cur.fetchall()]
-        summary = {
-            "period_days": 30,
-            "appointments": appt,
+            total_paid_all = (await cur.fetchone())["total"]
+
+        return {
+            "period": period,
+            "period_days": period_days,
+            "appointments": appointments_booked,
+            "done": appointments_done,
+            "cancelled": appointments_cancelled,
             "clients": clients_total,
-            "estimated_service_value": revenue,
-            "popular_services": popular,
+            "estimated_revenue": estimated_revenue,
+            "paid_revenue": paid_revenue,
+            "total_paid_all": total_paid_all,
+            "materials_used": materials_used,
+            "materials_cost": materials_cost,
+            "profit_estimate": paid_revenue - materials_cost,
+            "popular_services": popular_services,
+            "top_clients": top_clients,
+            "debt_total": debt_total,
+            "note": "Оценка по стоимости услуг в активных записях, не является бухгалтерской выручкой.",
         }
-        prompt = (
-            "Проанализируй обезличенную статистику бьюти-мастера. Не выдумывай данные. "
-            "Дай 3 коротких вывода и 2 практические рекомендации на русском. "
-            "Если данных мало, прямо скажи. Статистика JSON: "
-            + json.dumps(summary, ensure_ascii=False)
-        )
-        try:
-            async with httpx.AsyncClient(timeout=35) as client:
-                response = await client.post(
-                    "https://api.groq.com/openai/v1/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {settings.groq_api_key}",
-                        "Content-Type": "application/json",
-                    },
-                    json={
-                        "model": settings.groq_model,
-                        "messages": [{"role": "user", "content": prompt}],
-                        "temperature": 0.2,
-                        "max_tokens": 250,
-                    },
-                )
-                response.raise_for_status()
-                result = response.json()["choices"][0]["message"]["content"]
-            return {
-                "model": settings.groq_model,
-                "analysis": result,
-                "source": "aggregated statistics only",
-            }
-        except Exception:
-            log.exception("Groq analytics request failed user_id=%s", user["id"])
-            raise HTTPException(
-                502, "ИИ-анализ временно недоступен. Ошибка записана в лог."
+
+    @app.get("/api/audit")
+    async def audit_list(limit: int = 100, user=Depends(active_user)):
+        limit = max(1, min(limit, 300))
+        async with db_connection() as db:
+            cur = await db.execute(
+                "SELECT id,action,entity,entity_id,details,created_at FROM audit_log "
+                "WHERE owner_id=? ORDER BY id DESC LIMIT ?",
+                (user["id"], limit),
             )
+            return [dict(r) for r in await cur.fetchall()]
+
+    @app.get("/api/admin/backups")
+    async def list_backups(user=Depends(current_user)):
+        if user["telegram_id"] not in settings.admin_ids:
+            raise HTTPException(403, "Доступ запрещён")
+        if not os.path.isdir(settings.backup_dir):
+            return {"files": []}
+        files = sorted(
+            (f for f in os.listdir(settings.backup_dir) if f.endswith(".db.enc")),
+            reverse=True,
+        )
+        return {"files": files[:50]}
 
     return app
