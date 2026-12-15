@@ -73,9 +73,7 @@ async def send_invoice_for_months(message: Message, months: int):
 
 @router.message(CommandStart())
 async def start(message: Message):
-    # Принудительно убираем старую reply-клавиатуру, если она осталась в клиенте
     await message.answer("Обновляю меню…", reply_markup=ReplyKeyboardRemove())
-
     try:
         args = (message.text or "").split(maxsplit=1)
         ref_id = (
@@ -115,6 +113,7 @@ async def start(message: Message):
             "▫️ 📅 расписание без накладок\n"
             "▫️ ⏰ напоминания вам и клиентам\n"
             "▫️ 📊 аналитика и расходники\n\n"
+            f"🆔 Ваш Telegram ID: <code>{message.from_user.id}</code>\n\n"
             "👇 Нажмите кнопку ниже, чтобы открыть приложение"
         )
         await message.answer(text, reply_markup=app_keyboard(message.from_user.id))
@@ -123,9 +122,21 @@ async def start(message: Message):
         await message.answer("Не удалось выполнить запуск. Попробуйте позже.")
 
 
+@router.message(Command("id"))
+async def id_cmd(message: Message):
+    async with db_connection() as db:
+        cur = await db.execute("SELECT id FROM users WHERE telegram_id=?", (message.from_user.id,))
+        row = await cur.fetchone()
+    uid = row["id"] if row else "не зарегистрирован"
+    await message.answer(
+        f"🆔 Ваш Telegram ID: <code>{message.from_user.id}</code>\n"
+        f"BeautySlot ID: <b>{uid}</b>"
+    )
+
+
 @router.message(Command("help"))
 async def help_cmd(message: Message):
-    await message.answer("Команды:\n/start — открыть BeautySlot\n/plans — тарифы\n/paysupport — помощь по оплате")
+    await message.answer("Команды:\n/start — открыть BeautySlot\n/id — показать ID\n/plans — тарифы\n/paysupport — помощь по оплате")
 
 
 @router.message(Command("paysupport"))
@@ -275,8 +286,6 @@ async def adm_menu(cb: CallbackQuery):
     await cb.answer()
 
 
-# ---- Обращения (компактно, с удалением) ----
-
 @router.callback_query(F.data == "adm:tickets")
 async def adm_tickets(cb: CallbackQuery):
     if not is_admin(cb.from_user.id):
@@ -366,8 +375,6 @@ async def adm_treply_send(message: Message, state: FSMContext, bot: Bot):
     await message.answer(f"✅ Ответ на обращение #{tid} отправлен.")
     await state.clear()
 
-
-# ---- Промокоды (компактно, с удалением) ----
 
 @router.callback_query(F.data == "adm:promos")
 async def adm_promos(cb: CallbackQuery):
@@ -508,8 +515,6 @@ async def adm_promo_send(cb: CallbackQuery, bot: Bot):
     await cb.message.answer(f"📢 Рассылка промокода <b>{code}</b> завершена:\n✅ доставлено: {ok}\n❌ не доставлено: {fail}")
 
 
-# ---- Пользователи и продление (компактно) ----
-
 @router.callback_query(F.data == "adm:users")
 async def adm_users(cb: CallbackQuery):
     if not is_admin(cb.from_user.id):
@@ -581,8 +586,6 @@ async def adm_gift_days(message: Message, state: FSMContext, bot: Bot):
     await state.clear()
 
 
-# ---- Цены (удобный ввод) ----
-
 @router.callback_query(F.data == "adm:prices")
 async def adm_prices(cb: CallbackQuery, state: FSMContext):
     if not is_admin(cb.from_user.id):
@@ -627,8 +630,6 @@ async def adm_prices_set(message: Message, state: FSMContext):
     await message.answer("✅ Тарифы обновлены.")
     await state.clear()
 
-
-# ---- Рассылка ----
 
 @router.callback_query(F.data == "adm:broadcast")
 async def adm_broadcast(cb: CallbackQuery, state: FSMContext):
