@@ -1,7 +1,7 @@
 const tg=window.Telegram?.WebApp;tg?.ready();tg?.expand();
 const initData=tg?.initData||'';
 const $=id=>document.getElementById(id);
-let me=null,clients=[],services=[],materials=[],appointments=[];
+let me=null,clients=[],services=[],materials=[],appointments=[],tariffs={};
 
 async function api(path,opts={}){
   const res=await fetch(path,{...opts,headers:{'Content-Type':'application/json','X-Telegram-Init-Data':initData,...(opts.headers||{})}});
@@ -38,6 +38,15 @@ function nav(page){
 }
 document.querySelectorAll('[data-page]').forEach(b=>b.addEventListener('click',()=>nav(b.dataset.page)));
 
+// Аккордеон в админке
+document.querySelectorAll('.acc-head').forEach(h=>h.addEventListener('click',()=>{
+  const body=document.getElementById(h.dataset.acc);
+  if(!body)return;
+  const isHidden=body.classList.contains('hidden');
+  document.querySelectorAll('.acc-body').forEach(b=>b.classList.add('hidden'));
+  if(isHidden)body.classList.remove('hidden');
+}));
+
 async function loadMe(){
   me=await api('/api/me');
   $('profile').textContent=(me.name||'B').trim().slice(0,1).toUpperCase();
@@ -45,7 +54,7 @@ async function loadMe(){
   $('statToday').textContent=me.today_appointments;
   $('statServices').textContent=me.services;
   $('accountInfo').innerHTML=`<b>${esc(me.name||'Мастер')}</b><p>Подписка до: ${esc(me.subscription_until||'не активна')}</p><p>Клиентов: ${me.clients} · Услуг: ${me.services}</p>`;
-  $('adminPanel').classList.toggle('hidden',!me.is_admin);
+  document.querySelectorAll('.admin-only').forEach(el=>el.classList.toggle('hidden',!me.is_admin));
   const a=await api('/api/analytics');
   $('analytics').innerHTML=`Записи: <b>${a.appointments}</b><br>Клиенты: <b>${a.clients}</b><br>Активные услуги: <b>${a.active_services}</b><br>Оценочная сумма по записям: <b>${Number(a.estimated_revenue).toLocaleString('ru-RU')} ₽</b><br><small>${esc(a.note)}</small>`;
 }
@@ -84,7 +93,8 @@ async function loadServices(){
   $('serviceCategory').innerHTML=cats.map(c=>`<option>${esc(c)}</option>`).join('');
   document.querySelectorAll('[data-edit-service]').forEach(b=>b.onclick=()=>{
     const s=services.find(x=>String(x.id)===b.dataset.editService);if(!s)return;
-    $('serviceId').value=s.id;$('serviceName').value=s.title||'';$('serviceCategory').value=s.category||'';$('servicePrice').value=s.price||0;$('serviceDuration').value=s.duration||60;
+    $('serviceId').value=s.id;$('serviceName').value=s.title||'';$('serviceCategory').value=s.category||'';$('servicePrice').value=s.price||0;
+    $('serviceDuration').value=[15,30,45,60,90,120,180,240].includes(s.duration)?s.duration:60;
     $('serviceForm').classList.remove('hidden');
   });
   document.querySelectorAll('[data-del-service]').forEach(b=>b.onclick=async()=>{
@@ -104,6 +114,20 @@ $('saveService').onclick=async()=>{
   }catch(e){notice(e.message)}
 };
 
+// Автоподстановка окончания записи по длительности услуги
+function autoEndFromStart(){
+  const svcId=$('appointmentService').value;
+  const startVal=$('appointmentStart').value;
+  if(!startVal)return;
+  const svc=services.find(s=>String(s.id)===svcId);
+  if(!svc)return;
+  const start=new Date(startVal);
+  const end=new Date(start.getTime()+svc.duration*60000);
+  $('appointmentEnd').value=new Date(end-end.getTimezoneOffset()*60000).toISOString().slice(0,16);
+}
+$('appointmentService').addEventListener('change',autoEndFromStart);
+$('appointmentStart').addEventListener('change',autoEndFromStart);
+
 async function loadAppointments(){
   clients=await api('/api/clients');services=await api('/api/services');
   $('appointmentClient').innerHTML=clients.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('');
@@ -116,8 +140,9 @@ async function loadAppointments(){
   document.querySelectorAll('[data-edit-appointment]').forEach(b=>b.onclick=()=>{
     const a=appointments.find(x=>String(x.id)===b.dataset.editAppointment);if(!a)return;
     $('appointmentId').value=a.id;$('appointmentClient').value=a.client_id;$('appointmentService').value=a.service_id||'';
-    $('appointmentStart').value=new Date(a.starts_at).toISOString().slice(0,16);
-    $('appointmentEnd').value=new Date(a.ends_at).toISOString().slice(0,16);
+    const st=new Date(a.starts_at), en=new Date(a.ends_at);
+    $('appointmentStart').value=new Date(st-st.getTimezoneOffset()*60000).toISOString().slice(0,16);
+    $('appointmentEnd').value=new Date(en-en.getTimezoneOffset()*60000).toISOString().slice(0,16);
     $('appointmentNotes').value=a.notes||'';$('appointmentForm').classList.remove('hidden');
   });
   document.querySelectorAll('[data-cancel]').forEach(b=>b.onclick=async()=>{
@@ -128,8 +153,7 @@ $('addAppointment').onclick=()=>{
   $('appointmentId').value='';$('appointmentForm').classList.toggle('hidden');
   const d=new Date(Date.now()+3600000);d.setMinutes(0,0,0);
   $('appointmentStart').value=new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,16);
-  const end=new Date(d.getTime()+3600000);
-  $('appointmentEnd').value=new Date(end-end.getTimezoneOffset()*60000).toISOString().slice(0,16);
+  autoEndFromStart();
 };
 $('cancelAppointment').onclick=()=>$('appointmentForm').classList.add('hidden');
 $('saveAppointment').onclick=async()=>{
@@ -233,18 +257,62 @@ $('saveMasterProfile').onclick=async()=>{
   }catch(e){notice(e.message)}
 };
 
-async function loadReferral(){try{const r=await api('/api/referral');$('referralInfo').innerHTML=`<b>Ваша ссылка:</b><br><code>${esc(r.referral_link)}</code><br><small>Бонус: +${r.bonus_days} дн. за приглашённого</small>`}catch(e){notice(e.message)}}
-async function loadPrices(){try{const p=await api('/api/admin/prices');$('pricesInfo').innerHTML=Object.entries(p).map(([m,v])=>`<div>${m} мес. — ${v} ⭐</div>`).join('')}catch(e){$('pricesInfo').textContent='Тарифы доступны через бота (/plans).'}}
-async function loadBackup(){try{const r=await api('/api/admin/backups');$('backupInfo').innerHTML=r.files.length?r.files.map(f=>`<div class="item"><b>${esc(f)}</b></div>`).join(''):'Резервных копий пока нет.'}catch(e){$('backupInfo').textContent='Резервные копии создаются автоматически каждые 6 часов.'}}
-async function loadAdminRoot(){loadAdminOverview?.();loadAdminTickets?.();}
+async function loadReferral(){
+  try{
+    const r=await api('/api/referral');
+    $('referralInfo').innerHTML=`<b>Ваша ссылка:</b><br><code style="word-break:break-all">${esc(r.referral_link)}</code><br><small>Бонус: +${r.bonus_days} дн. за приглашённого</small><br><button class="primary" id="copyRefBtn" style="margin-top:10px">Скопировать ссылку</button>`;
+    const btn=$('copyRefBtn');
+    if(btn)btn.onclick=async()=>{
+      try{await navigator.clipboard.writeText(r.referral_link);notice('Ссылка скопирована')}
+      catch(e){notice('Не удалось скопировать')}
+    };
+  }catch(e){notice(e.message)}
+}
+
+async function loadPrices(){
+  try{
+    const r=await api('/api/prices');
+    tariffs=r.prices||{};
+    const entries=Object.entries(tariffs).sort((a,b)=>Number(a[0])-Number(b[0]));
+    if(!entries.length){$('pricesInfo').innerHTML='Тарифы временно недоступны.';return}
+    $('pricesInfo').innerHTML=entries.map(([m,v])=>`<button class="tile" data-buy="${m}" style="width:100%;margin-bottom:8px"><span>${m} мес.</span><span>${v} ⭐</span></button>`).join('')+`<small>Нажмите на тариф — бот пришлёт счёт на оплату.</small>`;
+    document.querySelectorAll('[data-buy]').forEach(b=>b.onclick=async()=>{
+      const months=b.dataset.buy;
+      const link=`https://t.me/${r.bot_username}?start=buy_${months}`;
+      try{window.Telegram.WebApp.openTelegramLink(link)}catch(e){window.open(link,'_blank')}
+    });
+  }catch(e){$('pricesInfo').textContent='Тарифы доступны через бота (/plans).'}
+}
+
+async function loadBackup(){
+  try{
+    const r=await api('/api/admin/backups');
+    $('backupInfo').innerHTML=r.files.length?r.files.map(f=>`<div class="item"><b>${esc(f)}</b></div>`).join(''):'Резервных копий пока нет.';
+  }catch(e){$('backupInfo').textContent='Резервные копии создаются автоматически каждые 6 часов.'}
+}
+async function loadAdminRoot(){loadAdminOverview?.();}
 
 $('loadAdminFeedback').onclick=async()=>{try{const rows=await api('/api/admin/beta-feedback');$('adminFeedback').innerHTML=rows.map(r=>`<div class="item"><b>${esc(r.full_name||r.username||r.telegram_id)}</b><small>${esc(r.created_at)}</small><pre>${esc(JSON.stringify(r.payload,null,2))}</pre></div>`).join('')||'Пока нет отзывов'}catch(e){notice(e.message)}};
 $('loadAdminTickets').onclick=async()=>{try{const rows=await api('/api/admin/tickets');$('adminTickets').innerHTML=rows.length?rows.map(r=>`<details class="item"><summary><b>#${r.id} · ${esc(r.full_name||r.username||r.telegram_id)}</b> <small>${esc(r.status)} · ${esc(r.created_at)}</small></summary><p>${esc(r.message)}</p><textarea id="ticketReply${r.id}" placeholder="Ответ"></textarea><button data-ticket-reply="${r.id}">Отправить ответ</button><button data-ticket-del="${r.id}">Удалить</button></details>`).join(''):'Обращений нет';document.querySelectorAll('[data-ticket-reply]').forEach(b=>b.onclick=async()=>{try{await api(`/api/admin/tickets/${b.dataset.ticketReply}/reply`,{method:'POST',body:JSON.stringify({message:$(`ticketReply${b.dataset.ticketReply}`).value})});notice('Ответ отправлен');b.disabled=true}catch(e){notice(e.message)}});document.querySelectorAll('[data-ticket-del]').forEach(b=>b.onclick=async()=>{if(!confirm('Удалить обращение?'))return;try{await api(`/api/admin/tickets/${b.dataset.ticketDel}`,{method:'DELETE'});$('loadAdminTickets').click()}catch(e){notice(e.message)}})}catch(e){notice(e.message)}};
 $('loadAdminOverview').onclick=async()=>{try{const x=await api('/api/admin/overview');$('adminOverview').textContent=Object.entries(x).map(([k,v])=>`${k}: ${v}`).join(' · ')}catch(e){notice(e.message)}};
-$('loadAdminUsers').onclick=async()=>{try{const rows=await api('/api/admin/users');$('adminUsers').innerHTML=rows.map(u=>`<details class="item"><summary><b>#${u.id} · ${esc(u.full_name||u.username||u.telegram_id)}</b> <small>${esc(u.subscription_until||'нет подписки')}</small></summary><small>Telegram: ${u.telegram_id}</small><div class="two"><input id="giftDays${u.id}" type="number" min=1 value=7><button data-gift="${u.id}">Подарить дни</button></div></details>`).join('')}catch(e){notice(e.message)}};
-document.addEventListener('click',async ev=>{const b=ev.target.closest('[data-gift]');if(!b)return;try{const id=b.dataset.gift;await api(`/api/admin/users/${id}/gift`,{method:'POST',body:JSON.stringify({days:Number($(`giftDays${id}`).value)})});notice('Подписка продлена')}catch(e){notice(e.message)}});
+$('loadAdminUsers').onclick=async()=>{try{const rows=await api('/api/admin/users');$('adminUsers').innerHTML=rows.map(u=>`<details class="item"><summary><b>#${u.id} · ${esc(u.full_name||u.username||u.telegram_id)}</b> <small>${esc(u.subscription_until||'нет подписки')}</small></summary><small>Telegram: ${u.telegram_id}</small><div class="two"><input id="giftDays${u.id}" type="number" min=1 value=7><button data-gift="${u.id}">Подарить дни</button></div><button data-clear-sub="${u.id}" style="margin-top:6px">Удалить подписку</button></details>`).join('')}catch(e){notice(e.message)}};
+document.addEventListener('click',async ev=>{
+  const g=ev.target.closest('[data-gift]');
+  if(g){try{const id=g.dataset.gift;await api(`/api/admin/users/${id}/gift`,{method:'POST',body:JSON.stringify({days:Number($(`giftDays${id}`).value)})});notice('Подписка продлена')}catch(e){notice(e.message)}}
+  const c=ev.target.closest('[data-clear-sub]');
+  if(c){if(!confirm('Удалить подписку у пользователя?'))return;try{await api(`/api/admin/users/${c.dataset.clearSub}/subscription`,{method:'DELETE'});notice('Подписка удалена');$('loadAdminUsers').click()}catch(e){notice(e.message)}}
+});
 
-$('loadAdminPrices').onclick=async()=>{try{const p=await api('/api/admin/prices');$('adminPrices').innerHTML=Object.entries(p).map(([m,v])=>`<div class="two"><label>${m} мес.<input data-price-month="${m}" type="number" value="${v}"></label></div>`).join('')}catch(e){notice(e.message)}};
+$('loadAdminPrices').onclick=async()=>{try{const p=await api('/api/admin/prices');$('adminPrices').innerHTML=Object.entries(p).sort((a,b)=>Number(a[0])-Number(b[0])).map(([m,v])=>`<div class="two"><label>${m} мес.<input data-price-month="${m}" type="number" value="${v}"></label></div>`).join('')}catch(e){notice(e.message)}};
+$('addAdminPrice').onclick=()=>{
+  const m=$('newPriceMonths').value, a=$('newPriceAmount').value;
+  if(!m||!a){notice('Укажите месяцы и цену');return}
+  const box=document.createElement('div');
+  box.className='two';
+  box.innerHTML=`<label>${m} мес.<input data-price-month="${m}" type="number" value="${a}"></label>`;
+  $('adminPrices').appendChild(box);
+  $('newPriceMonths').value='';$('newPriceAmount').value='';
+};
 $('saveAdminPrices').onclick=async()=>{try{const prices={};document.querySelectorAll('[data-price-month]').forEach(i=>prices[i.dataset.priceMonth]=Number(i.value));await api('/api/admin/prices',{method:'PUT',body:JSON.stringify(prices)});notice('Тарифы сохранены')}catch(e){notice(e.message)}};
 
 $('loadAdminPromos').onclick=async()=>{try{const rows=await api('/api/admin/promocodes');$('adminPromos').innerHTML=rows.length?rows.map(p=>`<div class="item"><b>${esc(p.code)}</b><small>+${p.months} мес. / +${p.bonus_days} дн. · ${p.uses}/${p.max_uses} · ${p.active?'активен':'выключен'}</small><button data-promo-del="${p.id}">Удалить</button></div>`).join(''):'Промокодов нет';document.querySelectorAll('[data-promo-del]').forEach(b=>b.onclick=async()=>{if(!confirm('Удалить промокод?'))return;try{await api('/api/admin/promocodes/'+b.dataset.promoDel,{method:'DELETE'});$('loadAdminPromos').click()}catch(e){notice(e.message)}})}catch(e){notice(e.message)}};
