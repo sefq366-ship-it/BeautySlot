@@ -242,7 +242,8 @@ def build_api(bot):
     async def clients(user=Depends(active_user)):
         async with db_connection() as db:
             cur = await db.execute(
-                "SELECT id,name,phone,notes,created_at FROM clients WHERE owner_id=? ORDER BY name",
+                "SELECT id,name,phone,notes,telegram_id,username,max_id,whatsapp,sms_phone,created_at "
+                "FROM clients WHERE owner_id=? ORDER BY name",
                 (user["id"],),
             )
             return [dict(r) for r in await cur.fetchall()]
@@ -443,10 +444,10 @@ def build_api(bot):
                     else None
                 )
                 service = await cur.fetchone() if cur else None
-                when = start_utc.strftime("%d.%m.%Y в %H:%M")
+                when_local = (start_utc + timedelta(hours=settings.tz_offset)).strftime("%d.%m.%Y в %H:%M")
                 text_message = (
                     f"Здравствуйте, {client['name']}! Напоминаю о записи: "
-                    f"{service['title'] if service else 'услуга'} — {when}. "
+                    f"{service['title'] if service else 'услуга'} — {when_local}. "
                     f"Мастер: {profile['display_name']}. "
                     f"Адрес: {profile['address'] or profile['city']}."
                 )
@@ -465,6 +466,15 @@ def build_api(bot):
     async def cancel_appointment(appointment_id: int, user=Depends(active_user)):
         async with db_connection() as db:
             cur = await db.execute(
+                "SELECT status FROM appointments WHERE id=? AND owner_id=?",
+                (appointment_id, user["id"]),
+            )
+            row = await cur.fetchone()
+            if not row:
+                raise HTTPException(404, "Запись не найдена")
+            if row["status"] != "booked":
+                raise HTTPException(400, "Эту запись уже нельзя отменить")
+            await db.execute(
                 "UPDATE appointments SET status='cancelled' WHERE id=? AND owner_id=?",
                 (appointment_id, user["id"]),
             )
@@ -473,8 +483,6 @@ def build_api(bot):
                 (appointment_id, user["id"]),
             )
             await db.commit()
-            if not cur.rowcount:
-                raise HTTPException(404, "Запись не найдена")
         return {"ok": True}
 
     @app.put("/api/appointments/{appointment_id}")
@@ -492,6 +500,22 @@ def build_api(bot):
             raise HTTPException(400, "Окончание должно быть позже начала")
         async with db_connection() as db:
             cur = await db.execute(
+                "SELECT status FROM appointments WHERE id=? AND owner_id=?",
+                (appointment_id, user["id"]),
+            )
+            row = await cur.fetchone()
+            if not row:
+                raise HTTPException(404, "Запись не найдена")
+            if row["status"] != "booked":
+                raise HTTPException(400, "Эту запись уже нельзя редактировать")
+            cur = await db.execute(
+                "SELECT id FROM appointments WHERE owner_id=? AND status='booked' AND id!=? "
+                "AND starts_at < ? AND ends_at > ?",
+                (user["id"], appointment_id, payload.ends_at, payload.starts_at),
+            )
+            if await cur.fetchone():
+                raise HTTPException(409, "Это время пересекается с другой записью")
+            await db.execute(
                 "UPDATE appointments SET client_id=?,service_id=?,starts_at=?,ends_at=?,notes=? "
                 "WHERE id=? AND owner_id=?",
                 (
@@ -504,15 +528,6 @@ def build_api(bot):
                     user["id"],
                 ),
             )
-            if not cur.rowcount:
-                raise HTTPException(404, "Запись не найдена")
-            cur = await db.execute(
-                "SELECT id FROM appointments WHERE owner_id=? AND status='booked' AND id!=? "
-                "AND starts_at < ? AND ends_at > ?",
-                (user["id"], appointment_id, payload.ends_at, payload.starts_at),
-            )
-            if await cur.fetchone():
-                raise HTTPException(409, "Это время пересекается с другой записью")
             await db.commit()
         return {"ok": True}
 
