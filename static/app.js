@@ -44,7 +44,8 @@ document.querySelectorAll('.acc-head').forEach(h=>h.addEventListener('click',()=
   if(!body)return;
   const isHidden=body.classList.contains('hidden');
   document.querySelectorAll('.acc-body').forEach(b=>b.classList.add('hidden'));
-  if(isHidden)body.classList.remove('hidden');
+  document.querySelectorAll('.acc-head').forEach(x=>x.classList.remove('open'));
+  if(isHidden){body.classList.remove('hidden');h.classList.add('open')}
 }));
 
 async function loadMe(){
@@ -53,7 +54,13 @@ async function loadMe(){
   $('statClients').textContent=me.clients;
   $('statToday').textContent=me.today_appointments;
   $('statServices').textContent=me.services;
-  $('accountInfo').innerHTML=`<b>${esc(me.name||'Мастер')}</b><p>Подписка до: ${esc(me.subscription_until||'не активна')}</p><p>Клиентов: ${me.clients} · Услуг: ${me.services}</p>`;
+  $('accountInfo').innerHTML=`
+    <b>${esc(me.name||'Мастер')}</b>
+    <p>ID в BeautySlot: <b>#${me.id}</b></p>
+    <p>Telegram ID: <code>${me.telegram_id||'—'}</code></p>
+    <p>Подписка до: ${esc(me.subscription_until||'не активна')}</p>
+    <p>Клиентов: ${me.clients} · Услуг: ${me.services}</p>
+  `;
   document.querySelectorAll('.admin-only').forEach(el=>el.classList.toggle('hidden',!me.is_admin));
   const a=await api('/api/analytics');
   $('analytics').innerHTML=`Записи: <b>${a.appointments}</b><br>Клиенты: <b>${a.clients}</b><br>Активные услуги: <b>${a.active_services}</b><br>Оценочная сумма по записям: <b>${Number(a.estimated_revenue).toLocaleString('ru-RU')} ₽</b><br><small>${esc(a.note)}</small>`;
@@ -295,7 +302,7 @@ async function loadAdminRoot(){loadAdminOverview?.();}
 $('loadAdminFeedback').onclick=async()=>{try{const rows=await api('/api/admin/beta-feedback');$('adminFeedback').innerHTML=rows.map(r=>`<div class="item"><b>${esc(r.full_name||r.username||r.telegram_id)}</b><small>${esc(r.created_at)}</small><pre>${esc(JSON.stringify(r.payload,null,2))}</pre></div>`).join('')||'Пока нет отзывов'}catch(e){notice(e.message)}};
 $('loadAdminTickets').onclick=async()=>{try{const rows=await api('/api/admin/tickets');$('adminTickets').innerHTML=rows.length?rows.map(r=>`<details class="item"><summary><b>#${r.id} · ${esc(r.full_name||r.username||r.telegram_id)}</b> <small>${esc(r.status)} · ${esc(r.created_at)}</small></summary><p>${esc(r.message)}</p><textarea id="ticketReply${r.id}" placeholder="Ответ"></textarea><button data-ticket-reply="${r.id}">Отправить ответ</button><button data-ticket-del="${r.id}">Удалить</button></details>`).join(''):'Обращений нет';document.querySelectorAll('[data-ticket-reply]').forEach(b=>b.onclick=async()=>{try{await api(`/api/admin/tickets/${b.dataset.ticketReply}/reply`,{method:'POST',body:JSON.stringify({message:$(`ticketReply${b.dataset.ticketReply}`).value})});notice('Ответ отправлен');b.disabled=true}catch(e){notice(e.message)}});document.querySelectorAll('[data-ticket-del]').forEach(b=>b.onclick=async()=>{if(!confirm('Удалить обращение?'))return;try{await api(`/api/admin/tickets/${b.dataset.ticketDel}`,{method:'DELETE'});$('loadAdminTickets').click()}catch(e){notice(e.message)}})}catch(e){notice(e.message)}};
 $('loadAdminOverview').onclick=async()=>{try{const x=await api('/api/admin/overview');$('adminOverview').textContent=Object.entries(x).map(([k,v])=>`${k}: ${v}`).join(' · ')}catch(e){notice(e.message)}};
-$('loadAdminUsers').onclick=async()=>{try{const rows=await api('/api/admin/users');$('adminUsers').innerHTML=rows.map(u=>`<details class="item"><summary><b>#${u.id} · ${esc(u.full_name||u.username||u.telegram_id)}</b> <small>${esc(u.subscription_until||'нет подписки')}</small></summary><small>Telegram: ${u.telegram_id}</small><div class="two"><input id="giftDays${u.id}" type="number" min=1 value=7><button data-gift="${u.id}">Подарить дни</button></div><button data-clear-sub="${u.id}" style="margin-top:6px">Удалить подписку</button></details>`).join('')}catch(e){notice(e.message)}};
+$('loadAdminUsers').onclick=async()=>{try{const rows=await api('/api/admin/users');$('adminUsers').innerHTML=rows.map(u=>`<details class="item"><summary><b>#${u.id} · ${esc(u.full_name||u.username||u.telegram_id)}</b> <small>${esc(u.subscription_until||'нет подписки')}</small></summary><small>Telegram ID: <code>${u.telegram_id}</code></small><div class="two"><input id="giftDays${u.id}" type="number" min=1 value=7><button data-gift="${u.id}">Подарить дни</button></div><button data-clear-sub="${u.id}" style="margin-top:6px">Удалить подписку</button></details>`).join('')}catch(e){notice(e.message)}};
 document.addEventListener('click',async ev=>{
   const g=ev.target.closest('[data-gift]');
   if(g){try{const id=g.dataset.gift;await api(`/api/admin/users/${id}/gift`,{method:'POST',body:JSON.stringify({days:Number($(`giftDays${id}`).value)})});notice('Подписка продлена')}catch(e){notice(e.message)}}
