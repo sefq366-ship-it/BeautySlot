@@ -180,7 +180,7 @@ def build_api(bot):
                 "SELECT id FROM clients WHERE id=? AND owner_id=?", (client_id, user["id"])
             )
             if not await cur.fetchone():
-                raise HTTPException(404, "Client not found")
+                raise HTTPException(404, "Клиент не найден")
             for channel, value in channels.items():
                 if channel not in allowed:
                     continue
@@ -204,7 +204,7 @@ def build_api(bot):
                 "SELECT id FROM clients WHERE id=? AND owner_id=?", (client_id, user["id"])
             )
             if not await cur.fetchone():
-                raise HTTPException(404, "Client not found")
+                raise HTTPException(404, "Клиент не найден")
             cur = await db.execute(
                 "SELECT channel,value FROM client_contacts WHERE client_id=?", (client_id,)
             )
@@ -231,7 +231,7 @@ def build_api(bot):
     async def add_category(payload: dict, user=Depends(active_user)):
         title = str(payload.get("title", "")).strip()[:100]
         if len(title) < 2:
-            raise HTTPException(400, "Category name is too short")
+            raise HTTPException(400, "Название слишком короткое")
         async with db_connection() as db:
             await db.execute("INSERT INTO categories(owner_id,title) VALUES(?,?)", (user["id"], title))
             await db.commit()
@@ -271,7 +271,7 @@ def build_api(bot):
             )
             await db.commit()
             if not cur.rowcount:
-                raise HTTPException(404, "Client not found")
+                raise HTTPException(404, "Клиент не найден")
         return {"ok": True}
 
     @app.delete("/api/clients/{client_id}")
@@ -281,7 +281,7 @@ def build_api(bot):
                 "SELECT id FROM clients WHERE id=? AND owner_id=?", (client_id, user["id"])
             )
             if not await cur.fetchone():
-                raise HTTPException(404, "Client not found")
+                raise HTTPException(404, "Клиент не найден")
             cur = await db.execute(
                 "SELECT id FROM appointments WHERE client_id=? AND owner_id=? LIMIT 1",
                 (client_id, user["id"]),
@@ -333,7 +333,7 @@ def build_api(bot):
             )
             await db.commit()
             if not cur.rowcount:
-                raise HTTPException(404, "Service not found")
+                raise HTTPException(404, "Услуга не найдена")
         return {"ok": True}
 
     @app.delete("/api/services/{service_id}")
@@ -345,7 +345,7 @@ def build_api(bot):
             )
             await db.commit()
             if not cur.rowcount:
-                raise HTTPException(404, "Service not found")
+                raise HTTPException(404, "Услуга не найдена")
         return {"ok": True}
 
     @app.get("/api/appointments")
@@ -369,9 +369,9 @@ def build_api(bot):
             start = datetime.fromisoformat(raw_start)
             end = datetime.fromisoformat(raw_end)
         except ValueError:
-            raise HTTPException(400, "Use ISO date/time")
+            raise HTTPException(400, "Используйте ISO дату/время")
         if end <= start:
-            raise HTTPException(400, "End must be after start")
+            raise HTTPException(400, "Окончание должно быть позже начала")
 
         start_utc = start.astimezone(timezone.utc).replace(tzinfo=None)
         end_utc = end.astimezone(timezone.utc).replace(tzinfo=None)
@@ -382,20 +382,20 @@ def build_api(bot):
                 (payload.client_id, user["id"]),
             )
             if not await cur.fetchone():
-                raise HTTPException(404, "Client not found")
+                raise HTTPException(404, "Клиент не найден")
             if payload.service_id:
                 cur = await db.execute(
                     "SELECT id FROM services WHERE id=? AND owner_id=?",
                     (payload.service_id, user["id"]),
                 )
                 if not await cur.fetchone():
-                    raise HTTPException(404, "Service not found")
+                    raise HTTPException(404, "Услуга не найдена")
             cur = await db.execute(
                 "SELECT id FROM appointments WHERE owner_id=? AND status='booked' AND starts_at < ? AND ends_at > ?",
                 (user["id"], payload.ends_at, payload.starts_at),
             )
             if await cur.fetchone():
-                raise HTTPException(409, "This time overlaps another appointment")
+                raise HTTPException(409, "Это время пересекается с другой записью")
             cur = await db.execute(
                 "INSERT INTO appointments(owner_id,client_id,service_id,starts_at,ends_at,notes) "
                 "VALUES(?,?,?,?,?,?)",
@@ -473,7 +473,7 @@ def build_api(bot):
             )
             await db.commit()
             if not cur.rowcount:
-                raise HTTPException(404, "Appointment not found")
+                raise HTTPException(404, "Запись не найдена")
         return {"ok": True}
 
     @app.put("/api/appointments/{appointment_id}")
@@ -486,9 +486,9 @@ def build_api(bot):
             start = datetime.fromisoformat(raw_start)
             end = datetime.fromisoformat(raw_end)
         except ValueError:
-            raise HTTPException(400, "Use ISO date/time")
+            raise HTTPException(400, "Используйте ISO дату/время")
         if end <= start:
-            raise HTTPException(400, "End must be after start")
+            raise HTTPException(400, "Окончание должно быть позже начала")
         async with db_connection() as db:
             cur = await db.execute(
                 "UPDATE appointments SET client_id=?,service_id=?,starts_at=?,ends_at=?,notes=? "
@@ -504,14 +504,14 @@ def build_api(bot):
                 ),
             )
             if not cur.rowcount:
-                raise HTTPException(404, "Appointment not found")
+                raise HTTPException(404, "Запись не найдена")
             cur = await db.execute(
                 "SELECT id FROM appointments WHERE owner_id=? AND status='booked' AND id!=? "
                 "AND starts_at < ? AND ends_at > ?",
                 (user["id"], appointment_id, payload.ends_at, payload.starts_at),
             )
             if await cur.fetchone():
-                raise HTTPException(409, "This time overlaps another appointment")
+                raise HTTPException(409, "Это время пересекается с другой записью")
             await db.commit()
         return {"ok": True}
 
@@ -531,7 +531,7 @@ def build_api(bot):
             who = (
                 ("@" + urow["username"])
                 if urow["username"]
-                else (urow["full_name"] or str(urow["telegram_id"]))
+                else (urow["full_name"] or f"ID {urow['telegram_id']}")
             )
             for admin_id in settings.admin_ids:
                 try:
@@ -568,7 +568,7 @@ def build_api(bot):
     @app.get("/api/admin/beta-feedback")
     async def admin_beta_feedback(limit: int = 100, user=Depends(current_user)):
         if user["telegram_id"] not in settings.admin_ids:
-            raise HTTPException(403, "Forbidden")
+            raise HTTPException(403, "Доступ запрещён")
         limit = max(1, min(limit, 500))
         async with db_connection() as db:
             cur = await db.execute(
@@ -593,7 +593,7 @@ def build_api(bot):
     @app.get("/api/admin/overview")
     async def admin_overview(user=Depends(current_user)):
         if user["telegram_id"] not in settings.admin_ids:
-            raise HTTPException(403, "Forbidden")
+            raise HTTPException(403, "Доступ запрещён")
         async with db_connection() as db:
             result = {}
             for table in (
@@ -659,7 +659,7 @@ def build_api(bot):
     @app.get("/api/admin/promocodes")
     async def list_promos(user=Depends(current_user)):
         if user["telegram_id"] not in settings.admin_ids:
-            raise HTTPException(403, "Forbidden")
+            raise HTTPException(403, "Доступ запрещён")
         async with db_connection() as db:
             cur = await db.execute("SELECT * FROM promo_codes ORDER BY id DESC LIMIT 200")
             return [dict(r) for r in await cur.fetchall()]
@@ -667,7 +667,7 @@ def build_api(bot):
     @app.post("/api/admin/promocodes")
     async def create_promo(payload: dict, user=Depends(current_user)):
         if user["telegram_id"] not in settings.admin_ids:
-            raise HTTPException(403, "Forbidden")
+            raise HTTPException(403, "Доступ запрещён")
         code = str(payload.get("code", "")).strip().upper()
         months = int(payload.get("months", 0))
         days = int(payload.get("bonus_days", 0))
@@ -695,19 +695,19 @@ def build_api(bot):
     @app.delete("/api/admin/promocodes/{promo_id}")
     async def delete_promo(promo_id: int, user=Depends(current_user)):
         if user["telegram_id"] not in settings.admin_ids:
-            raise HTTPException(403, "Forbidden")
+            raise HTTPException(403, "Доступ запрещён")
         async with db_connection() as db:
             await db.execute("DELETE FROM promo_redemptions WHERE promo_id=?", (promo_id,))
             cur = await db.execute("DELETE FROM promo_codes WHERE id=?", (promo_id,))
             await db.commit()
             if not cur.rowcount:
-                raise HTTPException(404, "Promo not found")
+                raise HTTPException(404, "Промокод не найден")
         return {"ok": True}
 
     @app.post("/api/admin/users/{target_id}/gift")
     async def gift_subscription(target_id: int, payload: dict, user=Depends(current_user)):
         if user["telegram_id"] not in settings.admin_ids:
-            raise HTTPException(403, "Forbidden")
+            raise HTTPException(403, "Доступ запрещён")
         days = int(payload.get("days", 0))
         if days < 1 or days > 3650:
             raise HTTPException(400, "Количество дней должно быть от 1 до 3650")
@@ -720,13 +720,26 @@ def build_api(bot):
             )
             await db.commit()
             if not cur.rowcount:
-                raise HTTPException(404, "User not found")
+                raise HTTPException(404, "Пользователь не найден")
+        return {"ok": True}
+
+    @app.delete("/api/admin/users/{target_id}/subscription")
+    async def clear_subscription(target_id: int, user=Depends(current_user)):
+        if user["telegram_id"] not in settings.admin_ids:
+            raise HTTPException(403, "Доступ запрещён")
+        async with db_connection() as db:
+            cur = await db.execute(
+                "UPDATE users SET subscription_until=NULL WHERE id=?", (target_id,)
+            )
+            await db.commit()
+            if not cur.rowcount:
+                raise HTTPException(404, "Пользователь не найден")
         return {"ok": True}
 
     @app.get("/api/admin/tickets")
     async def admin_tickets(user=Depends(current_user)):
         if user["telegram_id"] not in settings.admin_ids:
-            raise HTTPException(403, "Forbidden")
+            raise HTTPException(403, "Доступ запрещён")
         async with db_connection() as db:
             cur = await db.execute(
                 "SELECT t.id,t.owner_id,u.telegram_id,u.username,u.full_name,t.message,t.reply,t.status,t.created_at "
@@ -737,23 +750,23 @@ def build_api(bot):
     @app.delete("/api/admin/tickets/{ticket_id}")
     async def delete_ticket(ticket_id: int, user=Depends(current_user)):
         if user["telegram_id"] not in settings.admin_ids:
-            raise HTTPException(403, "Forbidden")
+            raise HTTPException(403, "Доступ запрещён")
         async with db_connection() as db:
             cur = await db.execute("DELETE FROM tickets WHERE id=?", (ticket_id,))
             await db.commit()
             if not cur.rowcount:
-                raise HTTPException(404, "Ticket not found")
+                raise HTTPException(404, "Обращение не найдено")
         return {"ok": True}
 
     @app.post("/api/admin/tickets/{ticket_id}/reply")
     async def reply_ticket(ticket_id: int, payload: dict, user=Depends(current_user)):
         if user["telegram_id"] not in settings.admin_ids:
-            raise HTTPException(403, "Forbidden")
+            raise HTTPException(403, "Доступ запрещён")
         message = str(payload.get("message", "")).strip()[:3500]
         if len(message) < 2:
             raise HTTPException(400, "Введите ответ")
         if bot is None:
-            raise HTTPException(503, "Telegram bot is not configured")
+            raise HTTPException(503, "Telegram-бот не настроен")
         async with db_connection() as db:
             cur = await db.execute(
                 "SELECT t.id,u.telegram_id FROM tickets t JOIN users u ON u.id=t.owner_id WHERE t.id=?",
@@ -761,7 +774,7 @@ def build_api(bot):
             )
             row = await cur.fetchone()
             if not row:
-                raise HTTPException(404, "Ticket not found")
+                raise HTTPException(404, "Обращение не найдено")
             try:
                 await bot.send_message(
                     row["telegram_id"], "Ответ службы поддержки BeautySlot:\n\n" + message
@@ -781,7 +794,7 @@ def build_api(bot):
     @app.get("/api/admin/users")
     async def admin_users(user=Depends(current_user)):
         if user["telegram_id"] not in settings.admin_ids:
-            raise HTTPException(403, "Forbidden")
+            raise HTTPException(403, "Доступ запрещён")
         async with db_connection() as db:
             cur = await db.execute(
                 "SELECT id,telegram_id,username,full_name,created_at,subscription_until,is_blocked "
@@ -792,14 +805,14 @@ def build_api(bot):
     @app.get("/api/admin/prices")
     async def admin_prices_get(user=Depends(current_user)):
         if user["telegram_id"] not in settings.admin_ids:
-            raise HTTPException(403, "Forbidden")
+            raise HTTPException(403, "Доступ запрещён")
         async with db_connection() as db:
             return await get_prices(db)
 
     @app.put("/api/admin/prices")
     async def admin_prices_put(payload: dict, user=Depends(current_user)):
         if user["telegram_id"] not in settings.admin_ids:
-            raise HTTPException(403, "Forbidden")
+            raise HTTPException(403, "Доступ запрещён")
         try:
             prices = {str(int(k)): int(v) for k, v in payload.items() if int(v) > 0}
         except Exception:
@@ -818,7 +831,7 @@ def build_api(bot):
     @app.get("/api/admin/backups")
     async def list_backups(user=Depends(current_user)):
         if user["telegram_id"] not in settings.admin_ids:
-            raise HTTPException(403, "Forbidden")
+            raise HTTPException(403, "Доступ запрещён")
         if not os.path.isdir(settings.backup_dir):
             return {"files": []}
         files = sorted(
@@ -826,6 +839,15 @@ def build_api(bot):
             reverse=True,
         )
         return {"files": files[:50]}
+
+    @app.get("/api/prices")
+    async def public_prices(user=Depends(current_user)):
+        async with db_connection() as db:
+            prices = await get_prices(db)
+        return {
+            "prices": prices,
+            "bot_username": settings.bot_username,
+        }
 
     @app.get("/api/materials")
     async def materials(user=Depends(active_user)):
@@ -869,7 +891,7 @@ def build_api(bot):
             )
             await db.commit()
             if not cur.rowcount:
-                raise HTTPException(404, "Material not found")
+                raise HTTPException(404, "Расходник не найден")
         return {"ok": True}
 
     @app.delete("/api/materials/{material_id}")
@@ -880,7 +902,7 @@ def build_api(bot):
             )
             await db.commit()
             if not cur.rowcount:
-                raise HTTPException(404, "Material not found")
+                raise HTTPException(404, "Расходник не найден")
         return {"ok": True}
 
     @app.post("/api/materials/{material_id}/use")
@@ -896,7 +918,7 @@ def build_api(bot):
             )
             row = await cur.fetchone()
             if not row:
-                raise HTTPException(404, "Material not found")
+                raise HTTPException(404, "Расходник не найден")
             if row["quantity"] < qty:
                 raise HTTPException(409, f"На складе осталось {row['quantity']}")
             await db.execute(
