@@ -15,9 +15,10 @@ class Settings:
     trial_enabled: bool = os.getenv("TRIAL_ENABLED", "true").lower() == "true"
     trial_days: int = max(0, int(os.getenv("TRIAL_DAYS", "7")))
     referral_bonus_days: int = max(0, int(os.getenv("REFERRAL_BONUS_DAYS", "7")))
-    prices: dict = field(default_factory=lambda: json.loads(os.getenv("SUBSCRIPTION_PRICES_JSON", '{"1":100,"3":270,"6":500,"12":900}')) )
+    prices: dict = field(default_factory=lambda: json.loads(os.getenv("SUBSCRIPTION_PRICES_JSON", '{"1":100,"3":270,"6":500,"12":900}')))
     log_level: str = os.getenv("LOG_LEVEL", "INFO")
     groq_api_key: str = os.getenv("GROQ_API_KEY", "").strip()
     groq_model: str = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b").strip()
+    tz_offset: int = int(os.getenv("TZ_OFFSET", "3"))
 
 settings = Settings()
