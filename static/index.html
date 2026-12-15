@@ -55,8 +55,8 @@
           <input id="clientName" placeholder="Имя клиента">
           <input id="clientPhone" placeholder="Телефон">
           <textarea id="clientNotes" placeholder="Заметки"></textarea>
-          <input id="clientTelegram" placeholder="Telegram клиента: @username">
-          <input id="clientMax" placeholder="MAX: ссылка или идентификатор">
+          <input id="clientTelegram" placeholder="Telegram: @username">
+          <input id="clientMax" placeholder="MAX: ссылка https://max.ru/... или ID">
           <input id="clientWhatsapp" placeholder="WhatsApp: номер с кодом страны">
           <input id="clientSms" placeholder="SMS: номер телефона">
           <button class="primary" id="saveClient">Сохранить клиента</button>
@@ -73,7 +73,16 @@
           <select id="serviceCategory"></select>
           <div class="two">
             <input id="servicePrice" type="number" min="0" placeholder="Цена, ₽">
-            <input id="serviceDuration" type="number" min="5" value="60" placeholder="Минуты">
+            <select id="serviceDuration">
+              <option value="15">15 мин</option>
+              <option value="30">30 мин</option>
+              <option value="45">45 мин</option>
+              <option value="60" selected>1 час</option>
+              <option value="90">1,5 часа</option>
+              <option value="120">2 часа</option>
+              <option value="180">3 часа</option>
+              <option value="240">4 часа</option>
+            </select>
           </div>
           <button class="primary" id="saveService">Сохранить услугу</button>
           <button id="cancelService">Отмена</button>
@@ -134,13 +143,12 @@
       <h1>Профиль и подписка</h1>
       <div class="panel" id="accountInfo">Загрузка…</div>
 
-      <div class="panel">
-        <h3>Разделы</h3>
-        <button data-page="referral">🎁 Реферальная система</button>
-        <button data-page="prices">💎 Подписка и тарифы</button>
-        <button data-page="backup">💾 Бэкап</button>
-        <button data-page="admin">🛠 Админ-панель</button>
-        <button data-page="beta">✓ Бета-тест</button>
+      <div class="tiles-grid">
+        <button class="tile" data-page="referral"><span class="tile-ico">🎁</span><span>Реферальная система</span></button>
+        <button class="tile" data-page="prices"><span class="tile-ico">💎</span><span>Подписка и тарифы</span></button>
+        <button class="tile admin-only hidden" data-page="backup"><span class="tile-ico">💾</span><span>Бэкап</span></button>
+        <button class="tile admin-only hidden" data-page="admin"><span class="tile-ico">🛠</span><span>Админ-панель</span></button>
+        <button class="tile" data-page="beta"><span class="tile-ico">✓</span><span>Бета-тест</span></button>
       </div>
 
       <div class="panel">
@@ -193,7 +201,7 @@
       <div id="pricesInfo" class="panel">Загрузка…</div>
     </section>
 
-    <section id="backup" class="page">
+    <section id="backup" class="page admin-only hidden">
       <h1>Бэкап</h1>
       <div id="backupInfo" class="panel">Резервные копии создаются автоматически каждые 6 часов.</div>
     </section>
@@ -223,34 +231,61 @@
       </div>
     </section>
 
-    <section id="admin" class="page">
+    <section id="admin" class="page admin-only hidden">
       <h1>Админ-панель</h1>
-      <div class="panel hidden" id="adminPanel">
+      <div class="panel" id="adminPanel">
         <h3>Администрирование BeautySlot</h3>
-        <button id="loadAdminFeedback">Результаты бета-тестирования</button>
-        <div id="adminFeedback"></div>
-        <button id="loadAdminTickets">Обращения поддержки</button>
-        <div id="adminTickets"></div>
-        <button id="loadAdminOverview">Сводка сервиса</button>
-        <div id="adminOverview"></div>
-        <h3>Пользователи и подписки</h3>
-        <button id="loadAdminUsers">Загрузить пользователей</button>
-        <div id="adminUsers"></div>
-        <h3>Тарифы и цены</h3>
-        <div id="adminPrices"></div>
-        <button id="loadAdminPrices">Загрузить тарифы</button>
-        <button id="saveAdminPrices">Сохранить тарифы</button>
-        <h3>Промокоды</h3>
-        <button id="loadAdminPromos">Загрузить промокоды</button>
-        <div id="adminPromos" class="list"></div>
-        <h3>Создать промокод</h3>
-        <input id="promoCode" placeholder="Код">
-        <div class="two">
-          <input id="promoMonths" type="number" min="0" placeholder="Месяцев">
-          <input id="promoDays" type="number" min="0" placeholder="Бонусных дней">
+        <div class="admin-accordion">
+          <button class="acc-head" data-acc="acc-feedback">Результаты бета-тестирования</button>
+          <div id="acc-feedback" class="acc-body hidden">
+            <button id="loadAdminFeedback">Загрузить</button>
+            <div id="adminFeedback"></div>
+          </div>
+
+          <button class="acc-head" data-acc="acc-tickets">Обращения поддержки</button>
+          <div id="acc-tickets" class="acc-body hidden">
+            <button id="loadAdminTickets">Загрузить</button>
+            <div id="adminTickets"></div>
+          </div>
+
+          <button class="acc-head" data-acc="acc-overview">Сводка сервиса</button>
+          <div id="acc-overview" class="acc-body hidden">
+            <button id="loadAdminOverview">Загрузить</button>
+            <div id="adminOverview"></div>
+          </div>
+
+          <button class="acc-head" data-acc="acc-users">Пользователи и подписки</button>
+          <div id="acc-users" class="acc-body hidden">
+            <button id="loadAdminUsers">Загрузить</button>
+            <div id="adminUsers"></div>
+          </div>
+
+          <button class="acc-head" data-acc="acc-prices">Тарифы и цены</button>
+          <div id="acc-prices" class="acc-body hidden">
+            <button id="loadAdminPrices">Загрузить тарифы</button>
+            <div id="adminPrices"></div>
+            <div class="two">
+              <input id="newPriceMonths" type="number" min="1" placeholder="Месяцев">
+              <input id="newPriceAmount" type="number" min="1" placeholder="Цена, ⭐">
+            </div>
+            <button id="addAdminPrice">Добавить тариф</button>
+            <button id="saveAdminPrices">Сохранить тарифы</button>
+          </div>
+
+          <button class="acc-head" data-acc="acc-promos">Промокоды</button>
+          <div id="acc-promos" class="acc-body hidden">
+            <button id="loadAdminPromos">Загрузить</button>
+            <div id="adminPromos" class="list"></div>
+            <h3>Создать промокод</h3>
+            <input id="promoCode" placeholder="Код">
+            <div class="two">
+              <input id="promoMonths" type="number" min="0" placeholder="Месяцев">
+              <input id="promoDays" type="number" min="0" placeholder="Бонусных дней">
+            </div>
+            <input id="promoMaxUses" type="number" min="1" value="1" placeholder="Лимит использований">
+            <button id="createPromo">Создать промокод</button>
+          </div>
         </div>
-        <input id="promoMaxUses" type="number" min="1" value="1" placeholder="Лимит использований">
-        <button id="createPromo">Создать промокод</button>
       </div>
     </section>
   </main>
