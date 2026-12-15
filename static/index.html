@@ -37,7 +37,13 @@
         <button data-page="clients-services">＋ Клиенты и услуги</button>
         <button data-page="materials">＋ Расходники</button>
       </div>
-      <div class="section-head"><h2>Аналитика за 30 дней</h2></div>
+      <div class="section-head"><h2>Аналитика</h2></div>
+      <div class="period-row">
+        <button class="period-btn" data-period="7">7 дней</button>
+        <button class="period-btn selected" data-period="30">30 дней</button>
+        <button class="period-btn" data-period="90">90 дней</button>
+        <button class="period-btn" data-period="all">Всё время</button>
+      </div>
       <div class="analytics" id="analytics">Загрузка статистики…</div>
     </section>
 
@@ -50,11 +56,17 @@
 
       <div id="tab-clients" class="tab-panel active">
         <div class="section-head"><h2>Клиенты</h2><button class="primary" id="addClient">＋ Добавить</button></div>
+        <div class="search-row">
+          <input id="clientSearch" placeholder="Поиск: имя, телефон, ID…">
+          <button id="clientSearchBtn">Найти</button>
+        </div>
         <div id="clientForm" class="form hidden">
           <input type="hidden" id="clientId">
           <input id="clientName" placeholder="Имя клиента">
           <input id="clientPhone" placeholder="Телефон">
           <textarea id="clientNotes" placeholder="Заметки"></textarea>
+          <input id="clientTags" placeholder="Теги через запятую: VIP, постоянный">
+          <input id="clientDebt" type="number" min="0" placeholder="Долг, ₽">
           <input id="clientTelegram" placeholder="Telegram: @username">
           <input id="clientMax" placeholder="MAX: ссылка https://max.ru/... или ID">
           <input id="clientWhatsapp" placeholder="WhatsApp: номер с кодом страны">
@@ -93,6 +105,22 @@
 
     <section id="appointments" class="page">
       <div class="section-head"><h1>Записи</h1><button class="primary" id="addAppointment">＋ Записать</button></div>
+      <div class="filter-row">
+        <select id="apptPeriod">
+          <option value="">Все</option>
+          <option value="today">Сегодня</option>
+          <option value="week">7 дней</option>
+          <option value="month">30 дней</option>
+          <option value="past">Прошедшие</option>
+        </select>
+        <select id="apptStatus">
+          <option value="">Любой статус</option>
+          <option value="booked">Запланирована</option>
+          <option value="done">Выполнена</option>
+          <option value="cancelled">Отменена</option>
+        </select>
+        <button id="apptFilterBtn">Показать</button>
+      </div>
       <div id="appointmentForm" class="form hidden">
         <input type="hidden" id="appointmentId">
         <select id="appointmentClient"></select>
@@ -116,7 +144,7 @@
             <option value="30">За 30 минут</option>
           </select>
         </div>
-        <small>В выбранное время бот пришлёт мастеру кнопку для открытия чата. Сообщение клиенту отправляется мастером вручную.</small>
+        <small>В выбранное время бот пришлёт мастеру кнопку для открытия чата.</small>
         <button class="primary" id="saveAppointment">Сохранить запись</button>
         <button id="cancelAppointment">Отмена</button>
       </div>
@@ -132,7 +160,10 @@
           <input id="materialUnit" placeholder="Ед. (шт., мл)">
           <input id="materialQty" type="number" step="0.01" placeholder="Остаток">
         </div>
-        <input id="materialPrice" type="number" placeholder="Цена за ед., ₽">
+        <div class="two">
+          <input id="materialPrice" type="number" placeholder="Цена за ед., ₽">
+          <input id="materialMin" type="number" step="0.01" placeholder="Мин. остаток">
+        </div>
         <button class="primary" id="saveMaterial">Сохранить</button>
         <button id="cancelMaterial">Отмена</button>
       </div>
@@ -168,6 +199,19 @@
           <label><input type="checkbox" id="channelWhatsapp"> WhatsApp</label>
           <label><input type="checkbox" id="channelSms"> SMS</label>
         </div>
+        <h3>Настройки</h3>
+        <div class="two">
+          <label>Часовой пояс (UTC+)<input id="masterTz" type="number" min="-12" max="14" value="3"></label>
+          <label>Напоминание по умолчанию<select id="masterDefaultReminder">
+            <option value="telegram">Telegram</option>
+            <option value="whatsapp">WhatsApp</option>
+            <option value="sms">SMS</option>
+            <option value="max">MAX</option>
+          </select></label>
+        </div>
+        <label>Время напоминания по умолчанию (мин)<input id="masterDefaultMinutes" type="number" min="5" max="10080" value="60"></label>
+        <h3>График работы</h3>
+        <div id="workHours" class="work-hours"></div>
         <button class="primary" id="saveMasterProfile">Сохранить анкету</button>
       </div>
 
@@ -184,6 +228,12 @@
         <button class="primary" id="sendTicket">Отправить обращение</button>
         <button id="loadMyTickets">Мои обращения</button>
         <div id="myTickets" class="list"></div>
+      </div>
+
+      <div class="panel">
+        <h3>Журнал действий</h3>
+        <button id="loadAudit">Показать последние действия</button>
+        <div id="auditList" class="list"></div>
       </div>
 
       <div class="panel">
