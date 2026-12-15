@@ -12,6 +12,7 @@ async function api(path,opts={}){
 }
 function notice(text){$('notice').textContent=text;$('notice').classList.remove('hidden');setTimeout(()=>$('notice').classList.add('hidden'),4500)}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function statusRu(s){return ({booked:'Запланирована',cancelled:'Отменена',done:'Выполнена'}[s]||s||'—')}
 
 function switchTab(tabId){
   document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('selected', t.dataset.tab===tabId));
@@ -38,7 +39,6 @@ function nav(page){
 }
 document.querySelectorAll('[data-page]').forEach(b=>b.addEventListener('click',()=>nav(b.dataset.page)));
 
-// Аккордеон в админке
 document.querySelectorAll('.acc-head').forEach(h=>h.addEventListener('click',()=>{
   const body=document.getElementById(h.dataset.acc);
   if(!body)return;
@@ -68,7 +68,7 @@ async function loadMe(){
 
 async function loadClients(){
   clients=await api('/api/clients');
-  $('clientsList').innerHTML=clients.length?clients.map(c=>`<div class="item"><b>${esc(c.name)}</b><small>${esc(c.phone||'Телефон не указан')}</small>${c.notes?`<small>${esc(c.notes)}</small>`:''}<button data-edit-client="${c.id}">Редактировать</button><button data-del-client="${c.id}">Удалить</button></div>`).join(''):'<div class="item">Пока нет клиентов.</div>';
+  $('clientsList').innerHTML=clients.length?clients.map(c=>`<div class="item"><b>${esc(c.name)}</b><small>ID клиента: <b>#${c.id}</b></small><small>Telegram ID: <code>${c.telegram_id||'—'}</code></small><small>${esc(c.phone||'Телефон не указан')}</small>${c.notes?`<small>${esc(c.notes)}</small>`:''}<button data-edit-client="${c.id}">Редактировать</button><button data-del-client="${c.id}">Удалить</button></div>`).join(''):'<div class="item">Пока нет клиентов.</div>';
   document.querySelectorAll('[data-edit-client]').forEach(b=>b.onclick=()=>{
     const c=clients.find(x=>String(x.id)===b.dataset.editClient);if(!c)return;
     $('clientId').value=c.id;$('clientName').value=c.name||'';$('clientPhone').value=c.phone||'';$('clientNotes').value=c.notes||'';
@@ -121,7 +121,6 @@ $('saveService').onclick=async()=>{
   }catch(e){notice(e.message)}
 };
 
-// Автоподстановка окончания записи по длительности услуги
 function autoEndFromStart(){
   const svcId=$('appointmentService').value;
   const startVal=$('appointmentStart').value;
@@ -140,9 +139,12 @@ async function loadAppointments(){
   $('appointmentClient').innerHTML=clients.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('');
   $('appointmentService').innerHTML='<option value="">Без услуги</option>'+services.map(s=>`<option value="${s.id}">${esc(s.title)}</option>`).join('');
   appointments=await api('/api/appointments');
-  $('appointmentsList').innerHTML=appointments.length?appointments.map(a=>`<div class="item"><b>${esc(a.client_name)}</b><small>${esc(a.service_title||'Услуга не выбрана')} · ${new Date(a.starts_at).toLocaleString('ru-RU')} — ${new Date(a.ends_at).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})}</small><small>Статус: ${esc(a.status)}</small>${a.notes?`<small>Заметка: ${esc(a.notes)}</small>`:''}<button data-details="${a.id}">Детали</button>${a.status==='booked'?`<button data-edit-appointment="${a.id}">Редактировать</button><button data-cancel="${a.id}">Отменить</button>`:''}</div>`).join(''):'<div class="item">Записей пока нет.</div>';
+  $('appointmentsList').innerHTML=appointments.length?appointments.map(a=>{
+    const canEdit=a.status==='booked';
+    return `<div class="item"><b>${esc(a.client_name)}</b><small>${esc(a.service_title||'Услуга не выбрана')} · ${new Date(a.starts_at).toLocaleString('ru-RU')} — ${new Date(a.ends_at).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})}</small><small>Статус: ${esc(statusRu(a.status))}</small>${a.notes?`<small>Заметка: ${esc(a.notes)}</small>`:''}<button data-details="${a.id}">Детали</button>${canEdit?`<button data-edit-appointment="${a.id}">Редактировать</button><button data-cancel="${a.id}">Отменить</button>`:''}</div>`
+  }).join(''):'<div class="item">Записей пока нет.</div>';
   document.querySelectorAll('[data-details]').forEach(b=>b.onclick=()=>{
-    const a=appointments.find(x=>String(x.id)===b.dataset.details);if(a)alert(`Клиент: ${a.client_name}\nУслуга: ${a.service_title||'—'}\nНачало: ${new Date(a.starts_at).toLocaleString('ru-RU')}\nОкончание: ${new Date(a.ends_at).toLocaleString('ru-RU')}\nСтатус: ${a.status}\nЗаметки: ${a.notes||'—'}`)
+    const a=appointments.find(x=>String(x.id)===b.dataset.details);if(a)alert(`Клиент: ${a.client_name}\nУслуга: ${a.service_title||'—'}\nНачало: ${new Date(a.starts_at).toLocaleString('ru-RU')}\nОкончание: ${new Date(a.ends_at).toLocaleString('ru-RU')}\nСтатус: ${statusRu(a.status)}\nЗаметки: ${a.notes||'—'}`)
   });
   document.querySelectorAll('[data-edit-appointment]').forEach(b=>b.onclick=()=>{
     const a=appointments.find(x=>String(x.id)===b.dataset.editAppointment);if(!a)return;
