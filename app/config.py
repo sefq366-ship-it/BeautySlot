@@ -20,5 +20,8 @@ class Settings:
     groq_api_key: str = os.getenv("GROQ_API_KEY", "").strip()
     groq_model: str = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b").strip()
     tz_offset: int = int(os.getenv("TZ_OFFSET", "3"))
+    default_tz_offset: int = int(os.getenv("DEFAULT_TZ_OFFSET", "3"))
+    audit_enabled: bool = os.getenv("AUDIT_ENABLED", "true").lower() == "true"
+    low_stock_notify: bool = os.getenv("LOW_STOCK_NOTIFY", "true").lower() == "true"
 
 settings = Settings()
