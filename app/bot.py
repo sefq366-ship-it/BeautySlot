@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 import json
 import logging
+from datetime import datetime, timedelta
 from aiogram import Router, F, Bot
 from aiogram.filters import CommandStart, Command
 from aiogram.fsm.context import FSMContext
@@ -53,6 +54,28 @@ def app_keyboard(user_id=None):
     if is_admin(user_id):
         rows.append([InlineKeyboardButton(text="🛠 Админ-панель", callback_data="adm:menu")])
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+
+
+async def notify_master(owner_id: int, text: str, keyboard: InlineKeyboardMarkup | None = None):
+    """Отправить уведомление мастеру по его пользовательскому id (users.id)."""
+    if not settings.bot_token:
+        return
+    try:
+        async with db_connection() as db:
+            cur = await db.execute("SELECT telegram_id FROM users WHERE id=?", (owner_id,))
+            row = await cur.fetchone()
+        if not row:
+            return
+        from aiogram import Bot
+        from aiogram.client.default import DefaultBotProperties
+        from aiogram.enums import ParseMode
+        b = Bot(settings.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+        try:
+            await b.send_message(row["telegram_id"], text, reply_markup=keyboard)
+        finally:
+            await b.session.close()
+    except Exception:
+        log.exception("notify_master failed owner_id=%s", owner_id)
 
 
 async def send_invoice_for_months(message: Message, months: int):
@@ -136,7 +159,13 @@ async def id_cmd(message: Message):
 
 @router.message(Command("help"))
 async def help_cmd(message: Message):
-    await message.answer("Команды:\n/start — открыть BeautySlot\n/id — показать ID\n/plans — тарифы\n/paysupport — помощь по оплате")
+    await message.answer(
+        "Команды:\n"
+        "/start — открыть BeautySlot\n"
+        "/id — показать ID\n"
+        "/plans — тарифы\n"
+        "/paysupport — помощь по оплате"
+    )
 
 
 @router.message(Command("paysupport"))
@@ -240,7 +269,7 @@ async def successful_payment(message: Message):
         await message.answer("Платёж получен. Если подписка не активировалась, обратитесь в /paysupport.")
 
 
-# ================= АДМИН-ПАНЕЛЬ В БОТЕ =================
+# ================= АДМИН-ПАНЕЛЬ =================
 
 class AdminFSM(StatesGroup):
     ticket_reply = State()
@@ -535,6 +564,7 @@ async def adm_users(cb: CallbackQuery):
         sub = (r["subscription_until"] or "—")[:10]
         lines.append(f"<b>#{r['id']}</b> {who} · <code>{r['telegram_id']}</code> · до {sub}")
         kb_rows.append([InlineKeyboardButton(text=f"🎁 Продлить #{r['id']}", callback_data=f"adm:gift:{r['id']}")])
+        kb_rows.append([InlineKeyboardButton(text=f"🗑 Сбросить подписку #{r['id']}", callback_data=f"adm:clearsub:{r['id']}")])
     text = "👥 <b>Последние пользователи</b>\n\n" + "\n".join(lines)
     kb = InlineKeyboardMarkup(inline_keyboard=kb_rows)
     try:
@@ -542,6 +572,19 @@ async def adm_users(cb: CallbackQuery):
     except Exception:
         await cb.message.answer(text, reply_markup=kb)
     await cb.answer()
+
+
+@router.callback_query(F.data.startswith("adm:clearsub:"))
+async def adm_clearsub(cb: CallbackQuery):
+    if not is_admin(cb.from_user.id):
+        await cb.answer("Нет доступа", show_alert=True)
+        return
+    target = int(cb.data.split(":")[2])
+    async with db_connection() as db:
+        await db.execute("UPDATE users SET subscription_until=NULL WHERE id=?", (target,))
+        await db.commit()
+    await cb.answer("Подписка сброшена")
+    await adm_users(cb)
 
 
 @router.callback_query(F.data.startswith("adm:gift:"))
