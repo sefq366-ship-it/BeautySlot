@@ -160,7 +160,11 @@ button:not(.primary):not(.tile):not(.tab):not(.acc-head):not(nav button){
   box-shadow:var(--shadow-sm);transition:transform .12s ease, box-shadow .12s ease;
 }
 .tile:active{transform:scale(.98)}
-.tile-ico{font-size:22px}
+.tile-ico{
+  font-size:18px;color:var(--accent-2);
+  width:34px;height:34px;border-radius:12px;background:var(--accent-soft);
+  display:grid;place-items:center;
+}
 .tile-text{line-height:1.25}
 
 /* PROFILE CARD */
