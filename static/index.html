@@ -20,6 +20,7 @@
   <div id="notice" class="notice hidden"></div>
 
   <main>
+    <!-- ГЛАВНАЯ -->
     <section id="home" class="page active">
       <div class="hero">
         <span class="eyebrow">ВАШ РАБОЧИЙ ДЕНЬ</span>
@@ -44,9 +45,11 @@
         <button class="period-btn" data-period="90">90 дней</button>
         <button class="period-btn" data-period="all">Всё время</button>
       </div>
-      <div class="analytics" id="analytics">Загрузка статистики…</div>
+      <div id="analyticsCards" class="analytics-cards"></div>
+      <div id="analyticsDetails" class="analytics"></div>
     </section>
 
+    <!-- КЛИЕНТЫ И УСЛУГИ -->
     <section id="clients-services" class="page">
       <div class="section-head"><h1>Клиенты и услуги</h1></div>
       <div class="tabs">
@@ -67,7 +70,19 @@
           <textarea id="clientNotes" placeholder="Заметки"></textarea>
           <input id="clientTags" placeholder="Теги через запятую: VIP, постоянный">
           <input id="clientDebt" type="number" min="0" placeholder="Долг, ₽">
-          <input id="clientTelegram" placeholder="Telegram: @username">
+          <div class="hint-box" id="tgHint">
+            <b>Telegram:</b> укажите <code>@username</code> или числовой Telegram ID.
+            Если у клиента нет username, попросите его отправить боту <code>/id</code> —
+            он покажет ID, который можно вставить сюда.
+          </div>
+          <input id="clientTelegram" placeholder="Telegram: @username или ID">
+          <div class="hint-box">
+            <b>MAX:</b> вставьте ссылку вида <code>https://max.ru/...</code> или ID.
+            <div class="copy-row">
+              <code>https://max.ru/</code>
+              <button type="button" id="copyMaxPrefix">Скопировать начало</button>
+            </div>
+          </div>
           <input id="clientMax" placeholder="MAX: ссылка https://max.ru/... или ID">
           <input id="clientWhatsapp" placeholder="WhatsApp: номер с кодом страны">
           <input id="clientSms" placeholder="SMS: номер телефона">
@@ -103,6 +118,7 @@
       </div>
     </section>
 
+    <!-- ЗАПИСИ -->
     <section id="appointments" class="page">
       <div class="section-head"><h1>Записи</h1><button class="primary" id="addAppointment">＋ Записать</button></div>
       <div class="filter-row">
@@ -114,10 +130,10 @@
           <option value="past">Прошедшие</option>
         </select>
         <select id="apptStatus">
+          <option value="booked" selected>Запланированные</option>
+          <option value="done">Выполненные</option>
+          <option value="cancelled">Отменённые</option>
           <option value="">Любой статус</option>
-          <option value="booked">Запланирована</option>
-          <option value="done">Выполнена</option>
-          <option value="cancelled">Отменена</option>
         </select>
         <button id="apptFilterBtn">Показать</button>
       </div>
@@ -151,6 +167,7 @@
       <div id="appointmentsList" class="list"></div>
     </section>
 
+    <!-- РАСХОДНИКИ -->
     <section id="materials" class="page">
       <div class="section-head"><h1>Расходники</h1><button class="primary" id="addMaterial">＋ Добавить</button></div>
       <div id="materialForm" class="form hidden">
@@ -170,20 +187,28 @@
       <div id="materialsList" class="list"></div>
     </section>
 
+    <!-- ЕЩЁ -->
     <section id="account" class="page">
       <h1>Профиль и подписка</h1>
       <div class="panel profile-card" id="accountInfo">Загрузка…</div>
 
       <div class="tiles-grid">
-        <button class="tile" data-page="referral"><span class="tile-ico">◎</span><span class="tile-text">Реферальная система</span></button>
+        <button class="tile" data-page="referral"><span class="tile-ico">◎</span><span class="tile-text">Рефералы</span></button>
         <button class="tile" data-page="prices"><span class="tile-ico">✦</span><span class="tile-text">Подписка и тарифы</span></button>
+        <button class="tile" data-page="templates"><span class="tile-ico">✉</span><span class="tile-text">Шаблоны сообщений</span></button>
         <button class="tile" data-page="beta"><span class="tile-ico">◌</span><span class="tile-text">Бета-тест</span></button>
         <button class="tile admin-only hidden" data-page="backup"><span class="tile-ico">▣</span><span class="tile-text">Бэкап</span></button>
         <button class="tile admin-only hidden" data-page="admin"><span class="tile-ico">⚙</span><span class="tile-text">Админ-панель</span></button>
       </div>
 
-      <div class="panel">
+      <div class="panel" id="profileView">
         <h3>Анкета мастера</h3>
+        <div id="profileSummary" class="profile-summary">Загрузка…</div>
+        <button class="primary" id="editProfileBtn">Редактировать</button>
+      </div>
+
+      <div class="panel hidden" id="profileEdit">
+        <h3>Редактирование анкеты</h3>
         <input id="masterName" placeholder="Имя мастера">
         <input id="masterStudio" placeholder="Название студии (необязательно)">
         <input id="masterSpecialization" placeholder="Специализация">
@@ -213,6 +238,7 @@
         <h3>График работы</h3>
         <div id="workHours" class="work-hours"></div>
         <button class="primary" id="saveMasterProfile">Сохранить анкету</button>
+        <button id="cancelProfileEdit">Отмена</button>
       </div>
 
       <div class="panel">
@@ -243,21 +269,55 @@
       </div>
     </section>
 
+    <!-- РЕФЕРАЛЫ -->
     <section id="referral" class="page">
-      <h1>Реферальная система</h1>
+      <h1>Рефералы</h1>
       <div id="referralInfo" class="panel">Загрузка…</div>
+      <div class="panel">
+        <h3>Лестница наград</h3>
+        <div id="ladderInfo">Загрузка…</div>
+      </div>
+      <div class="panel">
+        <h3>Рулетка</h3>
+        <div id="spinInfo">Загрузка…</div>
+        <button class="primary" id="spinBtn">Крутить</button>
+        <div id="spinResult" class="muted"></div>
+      </div>
+      <div class="panel">
+        <h3>Мои рефералы</h3>
+        <div id="refList" class="list"></div>
+      </div>
+      <div class="panel">
+        <h3>История прокрутов</h3>
+        <div id="spinHistory" class="list"></div>
+      </div>
     </section>
 
+    <!-- ТАРИФЫ -->
     <section id="prices" class="page">
       <h1>Подписка и тарифы</h1>
       <div id="pricesInfo" class="panel">Загрузка…</div>
     </section>
 
+    <!-- ШАБЛОНЫ -->
+    <section id="templates" class="page">
+      <h1>Шаблоны сообщений</h1>
+      <div class="panel">
+        <h3>Новый шаблон</h3>
+        <input id="templateTitle" placeholder="Название шаблона (например, «Напоминание о записи»)">
+        <textarea id="templateBody" placeholder="Текст шаблона. Используйте {time} и {service}"></textarea>
+        <button class="primary" id="saveTemplate">Сохранить шаблон</button>
+      </div>
+      <div id="templatesList" class="list"></div>
+    </section>
+
+    <!-- БЭКАП -->
     <section id="backup" class="page admin-only hidden">
       <h1>Бэкап</h1>
       <div id="backupInfo" class="panel">Резервные копии создаются автоматически каждые 6 часов.</div>
     </section>
 
+    <!-- БЕТА -->
     <section id="beta" class="page">
       <div class="hero">
         <span class="eyebrow">BEAUTYSLOT · BETA</span>
@@ -283,6 +343,7 @@
       </div>
     </section>
 
+    <!-- АДМИН -->
     <section id="admin" class="page admin-only hidden">
       <h1>Админ-панель</h1>
       <div class="panel" id="adminPanel">
@@ -342,7 +403,9 @@
     </section>
   </main>
 
-  <nav>
+  <button id="navToggle" class="nav-toggle" title="Свернуть/развернуть меню">⌄</button>
+
+  <nav id="bottomNav">
     <button class="selected" data-page="home">⌂<span>Главная</span></button>
     <button data-page="clients-services">♙<span>Клиенты</span></button>
     <button data-page="appointments">▦<span>Записи</span></button>
