@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 import json
 import logging
 import os
+import random
 from datetime import datetime, timezone, timedelta
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -68,6 +69,10 @@ class MaterialIn(BaseModel):
     price_per_unit: int = Field(default=0, ge=0)
     min_quantity: float = Field(default=0, ge=0)
 
+class TemplateIn(BaseModel):
+    title: str = Field(default="", max_length=120)
+    body: str = Field(min_length=1, max_length=4000)
+
 async def audit(db, owner_id: int, action: str, entity: str, entity_id: int | None = None, details: str = ""):
     if not settings.audit_enabled:
         return
@@ -79,8 +84,95 @@ async def audit(db, owner_id: int, action: str, entity: str, entity_id: int | No
     except Exception:
         pass
 
+async def _activate_referral_if_needed(db, user_id: int):
+    """Если пользователь пришёл по реферальной ссылке и сделал первое полезное действие — активировать реферал и начислить награды."""
+    cur = await db.execute("SELECT referred_by FROM users WHERE id=?", (user_id,))
+    row = await cur.fetchone()
+    if not row or not row["referred_by"]:
+        return
+    referrer_id = row["referred_by"]
+    cur = await db.execute(
+        "SELECT id,status FROM referrals WHERE referrer_id=? AND referred_id=?",
+        (referrer_id, user_id),
+    )
+    ref = await cur.fetchone()
+    if ref and ref["status"] == "activated":
+        return
+    now = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    if ref:
+        await db.execute(
+            "UPDATE referrals SET status='activated', activated_at=? WHERE id=?",
+            (now, ref["id"]),
+        )
+    else:
+        cur = await db.execute(
+            "INSERT INTO referrals(referrer_id,referred_id,status,activated_at) VALUES(?,?,?,?)",
+            (referrer_id, user_id, "activated", now),
+        )
+        ref_id = cur.lastrowid
+        ref = {"id": ref_id}
+    # +1 спин за подтверждённого друга
+    await db.execute(
+        "INSERT INTO spin_credits(user_id,source_referral_id) VALUES(?,?)",
+        (referrer_id, ref["id"]),
+    )
+    # Награды по лестнице
+    cur = await db.execute(
+        "SELECT COUNT(*) n FROM referrals WHERE referrer_id=? AND status='activated'",
+        (referrer_id,),
+    )
+    activated_count = (await cur.fetchone())["n"]
+    cur = await db.execute(
+        "SELECT milestone FROM referral_rewards WHERE user_id=? AND kind='ladder'",
+        (referrer_id,),
+    )
+    granted = {r["milestone"] for r in await cur.fetchall() if r["milestone"]}
+    for step in settings.referral_ladder:
+        friends = int(step.get("friends", 0))
+        days = int(step.get("days", 0))
+        if friends <= 0 or days <= 0:
+            continue
+        if activated_count >= friends and friends not in granted:
+            await db.execute(
+                "INSERT INTO referral_rewards(user_id,kind,milestone,days) VALUES(?,?,?,?)",
+                (referrer_id, "ladder", friends, days),
+            )
+            await _extend_subscription_days(db, referrer_id, days)
+    # Бонус приглашённому (двусторонняя выгода)
+    bonus_for_referred = int(getattr(settings, "referral_bonus_days", 0) or 0)
+    if bonus_for_referred > 0:
+        await db.execute(
+            "INSERT INTO referral_rewards(user_id,kind,milestone,days) VALUES(?,?,?,?)",
+            (user_id, "welcome", 0, bonus_for_referred),
+        )
+        await _extend_subscription_days(db, user_id, bonus_for_referred)
+
+async def _extend_subscription_days(db, user_id: int, days: int):
+    if days <= 0:
+        return
+    await db.execute(
+        "UPDATE users SET subscription_until=CASE "
+        "WHEN subscription_until IS NOT NULL AND subscription_until>datetime('now') "
+        "THEN datetime(subscription_until, ?) "
+        "ELSE datetime('now', ?) END WHERE id=?",
+        (f"+{days} days", f"+{days} days", user_id),
+    )
+
+def _weighted_choice(prizes):
+    total = sum(max(0, int(p.get("weight", 0))) for p in prizes)
+    if total <= 0:
+        return None
+    r = random.uniform(0, total)
+    upto = 0
+    for p in prizes:
+        w = max(0, int(p.get("weight", 0)))
+        upto += w
+        if r <= upto:
+            return p
+    return prizes[-1]
+
 def build_api(bot):
-    app = FastAPI(title="BeautySlot API", version="1.1.0")
+    app = FastAPI(title="BeautySlot API", version="1.2.0")
 
     @app.exception_handler(Exception)
     async def unhandled(request: Request, exc: Exception):
@@ -111,16 +203,20 @@ def build_api(bot):
                 "SELECT COUNT(*) n FROM reminders WHERE owner_id=? AND status='pending'", (user["id"],)
             )
             pending_reminders = (await cur.fetchone())["n"]
+            cur = await db.execute("SELECT * FROM master_profiles WHERE user_id=?", (user["id"],))
+            prof = await cur.fetchone()
         return {
             "id": user["id"],
             "telegram_id": user["telegram_id"],
             "name": user["full_name"],
             "username": user["username"],
+            "avatar_url": user.get("avatar_url") or "",
             "subscription_until": user["subscription_until"],
             "clients": clients,
             "today_appointments": today,
             "services": services,
             "pending_reminders": pending_reminders,
+            "profile_saved": bool(prof["profile_saved"]) if prof else False,
             "is_admin": user["telegram_id"] in settings.admin_ids,
         }
 
@@ -144,10 +240,12 @@ def build_api(bot):
                 "work_hours": {},
                 "default_reminder_channel": "telegram",
                 "default_reminder_minutes": 60,
+                "profile_saved": False,
             }
         data = dict(row)
         data["channels"] = json.loads(data.pop("channels_json") or "{}")
         data["work_hours"] = json.loads(data.pop("work_hours_json") or "{}")
+        data["profile_saved"] = bool(data.get("profile_saved"))
         return data
 
     @app.put("/api/profile")
@@ -182,8 +280,8 @@ def build_api(bot):
             await db.execute(
                 "INSERT INTO master_profiles("
                 "user_id,display_name,studio_name,specialization,city,phone,photo_url,description,address,"
-                "channels_json,tz_offset,work_hours_json,default_reminder_channel,default_reminder_minutes"
-                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                "channels_json,tz_offset,work_hours_json,default_reminder_channel,default_reminder_minutes,profile_saved"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,1) "
                 "ON CONFLICT(user_id) DO UPDATE SET "
                 "display_name=excluded.display_name,studio_name=excluded.studio_name,"
                 "specialization=excluded.specialization,city=excluded.city,phone=excluded.phone,"
@@ -191,7 +289,7 @@ def build_api(bot):
                 "address=excluded.address,channels_json=excluded.channels_json,"
                 "tz_offset=excluded.tz_offset,work_hours_json=excluded.work_hours_json,"
                 "default_reminder_channel=excluded.default_reminder_channel,"
-                "default_reminder_minutes=excluded.default_reminder_minutes",
+                "default_reminder_minutes=excluded.default_reminder_minutes,profile_saved=1",
                 (
                     user["id"],
                     values["display_name"],
@@ -214,7 +312,7 @@ def build_api(bot):
             )
             await audit(db, user["id"], "update", "profile", user["id"])
             await db.commit()
-        return {"ok": True}
+        return {"ok": True, "profile_saved": True}
 
     @app.put("/api/clients/{client_id}/contacts")
     async def save_client_contacts(client_id: int, payload: dict, user=Depends(active_user)):
@@ -260,6 +358,7 @@ def build_api(bot):
     async def update_client_meta(client_id: int, payload: dict, user=Depends(active_user)):
         tags = payload.get("tags")
         debt = payload.get("debt_amount")
+        tg_hint_shown = payload.get("tg_hint_shown")
         async with db_connection() as db:
             cur = await db.execute(
                 "SELECT id FROM clients WHERE id=? AND owner_id=?", (client_id, user["id"])
@@ -278,6 +377,11 @@ def build_api(bot):
                 except Exception:
                     raise HTTPException(400, "Некорректная сумма долга")
                 await db.execute("UPDATE clients SET debt_amount=? WHERE id=?", (debt_val, client_id))
+            if tg_hint_shown is not None:
+                await db.execute(
+                    "UPDATE clients SET tg_hint_shown=? WHERE id=?",
+                    (1 if tg_hint_shown else 0, client_id),
+                )
             await audit(db, user["id"], "update_meta", "client", client_id)
             await db.commit()
         return {"ok": True}
@@ -312,12 +416,130 @@ def build_api(bot):
             "debt_amount": debt or 0,
         }
 
+    # ---------- Реферальная система ----------
+
     @app.get("/api/referral")
     async def referral(user=Depends(current_user)):
+        async with db_connection() as db:
+            cur = await db.execute(
+                "SELECT r.id,r.referred_id,r.status,r.created_at,r.activated_at,"
+                "u.username,u.full_name,u.telegram_id,u.avatar_url "
+                "FROM referrals r JOIN users u ON u.id=r.referred_id "
+                "WHERE r.referrer_id=? ORDER BY r.id DESC LIMIT 200",
+                (user["id"],),
+            )
+            refs = [dict(r) for r in await cur.fetchall()]
+            cur = await db.execute(
+                "SELECT COUNT(*) n FROM referrals WHERE referrer_id=? AND status='activated'",
+                (user["id"],),
+            )
+            activated = (await cur.fetchone())["n"]
+            cur = await db.execute(
+                "SELECT id,source_referral_id,used,created_at FROM spin_credits WHERE user_id=? ORDER BY id DESC LIMIT 100",
+                (user["id"],),
+            )
+            credits = [dict(r) for r in await cur.fetchall()]
+            cur = await db.execute(
+                "SELECT id,prize,days,created_at FROM spin_history WHERE user_id=? ORDER BY id DESC LIMIT 50",
+                (user["id"],),
+            )
+            spins = [dict(r) for r in await cur.fetchall()]
+            cur = await db.execute(
+                "SELECT milestone,days,created_at FROM referral_rewards WHERE user_id=? AND kind='ladder' ORDER BY milestone",
+                (user["id"],),
+            )
+            ladder_awarded = [dict(r) for r in await cur.fetchall()]
+            cur = await db.execute(
+                "SELECT COUNT(*) n FROM spin_credits WHERE user_id=? AND used=0",
+                (user["id"],),
+            )
+            available_spins = (await cur.fetchone())["n"]
         return {
             "referral_link": f"https://t.me/{settings.bot_username}?start=ref_{user['id']}",
             "bonus_days": settings.referral_bonus_days,
+            "activated_count": activated,
+            "ladder": settings.referral_ladder,
+            "ladder_awarded": ladder_awarded,
+            "referrals": refs,
+            "spin_credits": credits,
+            "available_spins": available_spins,
+            "spin_prizes": settings.spin_prizes,
+            "spin_history": spins,
         }
+
+    @app.post("/api/referral/spin")
+    async def referral_spin(user=Depends(current_user)):
+        async with db_connection() as db:
+            cur = await db.execute(
+                "SELECT id FROM spin_credits WHERE user_id=? AND used=0 ORDER BY id LIMIT 1",
+                (user["id"],),
+            )
+            credit = await cur.fetchone()
+            if not credit:
+                raise HTTPException(400, "Нет доступных прокрутов")
+            prize = _weighted_choice(settings.spin_prizes)
+            if not prize:
+                raise HTTPException(500, "Призы не настроены")
+            await db.execute("UPDATE spin_credits SET used=1 WHERE id=?", (credit["id"],))
+            days = int(prize.get("days", 0) or 0)
+            await db.execute(
+                "INSERT INTO spin_history(user_id,prize,days) VALUES(?,?,?)",
+                (user["id"], prize.get("label", "Приз"), days),
+            )
+            if days > 0:
+                await _extend_subscription_days(db, user["id"], days)
+            await audit(db, user["id"], "spin", "referral", None, prize.get("label", ""))
+            await db.commit()
+        return {"ok": True, "prize": prize}
+
+    # ---------- Шаблоны сообщений клиенту ----------
+
+    @app.get("/api/templates")
+    async def list_templates(user=Depends(active_user)):
+        async with db_connection() as db:
+            cur = await db.execute(
+                "SELECT id,title,body,created_at FROM client_templates WHERE owner_id=? ORDER BY id DESC LIMIT 100",
+                (user["id"],),
+            )
+            return [dict(r) for r in await cur.fetchall()]
+
+    @app.post("/api/templates")
+    async def create_template(payload: TemplateIn, user=Depends(active_user)):
+        async with db_connection() as db:
+            cur = await db.execute(
+                "INSERT INTO client_templates(owner_id,title,body) VALUES(?,?,?)",
+                (user["id"], payload.title.strip(), payload.body.strip()),
+            )
+            tid = cur.lastrowid
+            await audit(db, user["id"], "create", "template", tid, payload.title)
+            await db.commit()
+        return {"id": tid, "ok": True}
+
+    @app.put("/api/templates/{template_id}")
+    async def update_template(template_id: int, payload: TemplateIn, user=Depends(active_user)):
+        async with db_connection() as db:
+            cur = await db.execute(
+                "UPDATE client_templates SET title=?,body=? WHERE id=? AND owner_id=?",
+                (payload.title.strip(), payload.body.strip(), template_id, user["id"]),
+            )
+            await db.commit()
+            if not cur.rowcount:
+                raise HTTPException(404, "Шаблон не найден")
+        return {"ok": True}
+
+    @app.delete("/api/templates/{template_id}")
+    async def delete_template(template_id: int, user=Depends(active_user)):
+        async with db_connection() as db:
+            cur = await db.execute(
+                "DELETE FROM client_templates WHERE id=? AND owner_id=?",
+                (template_id, user["id"]),
+            )
+            await db.commit()
+            if not cur.rowcount:
+                raise HTTPException(404, "Шаблон не найден")
+        return {"ok": True}
+
+    # ---------- Категории, клиенты, услуги ----------
 
     @app.get("/api/categories")
     async def categories(user=Depends(active_user)):
@@ -344,7 +566,7 @@ def build_api(bot):
     async def clients(q: str = "", user=Depends(active_user)):
         async with db_connection() as db:
             query = (
-                "SELECT id,name,phone,notes,telegram_id,username,max_id,whatsapp,sms_phone,tags,debt_amount,created_at "
+                "SELECT id,name,phone,notes,telegram_id,username,max_id,whatsapp,sms_phone,tags,debt_amount,tg_hint_shown,created_at "
                 "FROM clients WHERE owner_id=?"
             )
             params = [user["id"]]
@@ -365,6 +587,7 @@ def build_api(bot):
             )
             cid = cur.lastrowid
             await audit(db, user["id"], "create", "client", cid, payload.name)
+            await _activate_referral_if_needed(db, user["id"])
             await db.commit()
             return {"id": cid, "ok": True}
 
@@ -431,6 +654,7 @@ def build_api(bot):
             )
             sid = cur.lastrowid
             await audit(db, user["id"], "create", "service", sid, payload.title)
+            await _activate_referral_if_needed(db, user["id"])
             await db.commit()
             return {"id": sid, "ok": True}
 
@@ -469,6 +693,8 @@ def build_api(bot):
             await db.commit()
         return {"ok": True}
 
+    # ---------- Записи ----------
+
     @app.get("/api/appointments")
     async def appointments(
         period: str = "",
@@ -492,7 +718,6 @@ def build_api(bot):
             if client_id:
                 query += " AND a.client_id=?"
                 params.append(client_id)
-            now = datetime.utcnow()
             if period == "today":
                 query += " AND date(a.starts_at)=date('now','localtime')"
             elif period == "week":
@@ -609,6 +834,7 @@ def build_api(bot):
                     client, service, profile, tz_offset
                 )
             await audit(db, user["id"], "create", "appointment", appointment_id)
+            await _activate_referral_if_needed(db, user["id"])
             await db.commit()
             return {"id": appointment_id, "ok": True}
 
@@ -826,6 +1052,8 @@ def build_api(bot):
             await db.commit()
         return {"ok": True}
 
+    # ---------- Тикеты / бета / админ ----------
+
     @app.post("/api/tickets")
     async def ticket(payload: TicketIn, user=Depends(active_user)):
         async with db_connection() as db:
@@ -915,6 +1143,7 @@ def build_api(bot):
                 "payments",
                 "tickets",
                 "beta_feedback",
+                "referrals",
             ):
                 cur = await db.execute(f"SELECT COUNT(*) n FROM {table}")
                 result[table] = (await cur.fetchone())["n"]
@@ -947,24 +1176,24 @@ def build_api(bot):
                     "UPDATE users SET subscription_until=CASE WHEN subscription_until IS NOT NULL "
                     "AND subscription_until>datetime('now') THEN datetime(subscription_until, ?) "
                     "ELSE datetime('now', ?) END WHERE id=?",
-                    (
-                        f"+{promo['months']} months",
-                        f"+{promo['months']} months",
-                        user["id"],
-                    ),
+                    (f"+{promo['months']} months", f"+{promo['months']} months", user["id"]),
                 )
             elif promo["bonus_days"]:
                 await db.execute(
                     "UPDATE users SET subscription_until=CASE WHEN subscription_until IS NOT NULL "
                     "AND subscription_until>datetime('now') THEN datetime(subscription_until, ?) "
                     "ELSE datetime('now', ?) END WHERE id=?",
-                    (
-                        f"+{promo['bonus_days']} days",
-                        f"+{promo['bonus_days']} days",
-                        user["id"],
-                    ),
+                    (f"+{promo['bonus_days']} days", f"+{promo['bonus_days']} days", user["id"]),
                 )
             await db.commit()
+        if bot:
+            try:
+                await bot.send_message(
+                    user["telegram_id"],
+                    f"✅ Промокод <b>{code}</b> активирован. Подписка продлена.",
+                )
+            except Exception:
+                log.exception("Promo notify failed")
         return {"ok": True, "message": "Промокод активирован"}
 
     @app.get("/api/admin/promocodes")
@@ -1032,6 +1261,16 @@ def build_api(bot):
             await db.commit()
             if not cur.rowcount:
                 raise HTTPException(404, "Пользователь не найден")
+            cur = await db.execute("SELECT telegram_id FROM users WHERE id=?", (target_id,))
+            row = await cur.fetchone()
+        if bot and row:
+            try:
+                await bot.send_message(
+                    row["telegram_id"],
+                    f"🎁 Вам продлили подписку на {days} дн. администратором BeautySlot.",
+                )
+            except Exception:
+                log.exception("Gift notify failed")
         return {"ok": True}
 
     @app.delete("/api/admin/users/{target_id}/subscription")
@@ -1148,6 +1387,20 @@ def build_api(bot):
             "bot_username": settings.bot_username,
         }
 
+    @app.get("/api/admin/backups")
+    async def list_backups(user=Depends(current_user)):
+        if user["telegram_id"] not in settings.admin_ids:
+            raise HTTPException(403, "Доступ запрещён")
+        if not os.path.isdir(settings.backup_dir):
+            return {"files": []}
+        files = sorted(
+            (f for f in os.listdir(settings.backup_dir) if f.endswith(".db.enc")),
+            reverse=True,
+        )
+        return {"files": files[:50]}
+
+    # ---------- Расходники / аналитика / аудит ----------
+
     @app.get("/api/materials")
     async def materials(user=Depends(active_user)):
         async with db_connection() as db:
@@ -1197,22 +1450,6 @@ def build_api(bot):
                 raise HTTPException(404, "Расходник не найден")
             await audit(db, user["id"], "update", "material", material_id)
             await db.commit()
-        return {"ok": True}
-
-    @app.patch("/api/materials/{material_id}/min")
-    async def update_material_min(material_id: int, payload: dict, user=Depends(active_user)):
-        try:
-            min_qty = max(0, float(payload.get("min_quantity", 0)))
-        except Exception:
-            raise HTTPException(400, "Некорректный порог")
-        async with db_connection() as db:
-            cur = await db.execute(
-                "UPDATE materials SET min_quantity=? WHERE id=? AND owner_id=?",
-                (min_qty, material_id, user["id"]),
-            )
-            await db.commit()
-            if not cur.rowcount:
-                raise HTTPException(404, "Расходник не найден")
         return {"ok": True}
 
     @app.delete("/api/materials/{material_id}")
@@ -1389,7 +1626,6 @@ def build_api(bot):
             )
             top_clients = [dict(r) for r in await cur.fetchall()]
 
-            # Расходники за период
             mu_where = "u.owner_id=?"
             mu_params = [user["id"]]
             if since:
@@ -1418,11 +1654,15 @@ def build_api(bot):
             )
             debt_total = (await cur.fetchone())["total"]
 
+            # Загрузка по дням недели
             cur = await db.execute(
-                "SELECT COALESCE(SUM(paid_amount),0) total FROM appointments WHERE owner_id=? AND status='done'",
-                (user["id"],),
+                f"SELECT strftime('%w', starts_at) dow, COUNT(*) n FROM appointments "
+                f"WHERE {where} AND status IN ('booked','done') GROUP BY dow",
+                tuple(params),
             )
-            total_paid_all = (await cur.fetchone())["total"]
+            dow_rows = {int(r["dow"]): r["n"] for r in await cur.fetchall()}
+            dow_names = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"]
+            by_weekday = [{"day": dow_names[i], "count": dow_rows.get(i, 0)} for i in range(7)]
 
         return {
             "period": period,
@@ -1433,12 +1673,12 @@ def build_api(bot):
             "clients": clients_total,
             "estimated_revenue": estimated_revenue,
             "paid_revenue": paid_revenue,
-            "total_paid_all": total_paid_all,
             "materials_used": materials_used,
             "materials_cost": materials_cost,
             "profit_estimate": paid_revenue - materials_cost,
             "popular_services": popular_services,
             "top_clients": top_clients,
+            "by_weekday": by_weekday,
             "debt_total": debt_total,
             "note": "Оценка по стоимости услуг в активных записях, не является бухгалтерской выручкой.",
         }
@@ -1453,17 +1693,5 @@ def build_api(bot):
                 (user["id"], limit),
             )
             return [dict(r) for r in await cur.fetchall()]
-
-    @app.get("/api/admin/backups")
-    async def list_backups(user=Depends(current_user)):
-        if user["telegram_id"] not in settings.admin_ids:
-            raise HTTPException(403, "Доступ запрещён")
-        if not os.path.isdir(settings.backup_dir):
-            return {"files": []}
-        files = sorted(
-            (f for f in os.listdir(settings.backup_dir) if f.endswith(".db.enc")),
-            reverse=True,
-        )
-        return {"files": files[:50]}
 
     return app
