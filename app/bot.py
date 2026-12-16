@@ -51,31 +51,10 @@ def app_keyboard(user_id=None):
                 web_app=WebAppInfo(url=settings.webapp_url),
             )
         ])
+    rows.append([InlineKeyboardButton(text="👥 Ваши клиенты", callback_data="ref:list")])
     if is_admin(user_id):
         rows.append([InlineKeyboardButton(text="🛠 Админ-панель", callback_data="adm:menu")])
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
-
-
-async def notify_master(owner_id: int, text: str, keyboard: InlineKeyboardMarkup | None = None):
-    """Отправить уведомление мастеру по его пользовательскому id (users.id)."""
-    if not settings.bot_token:
-        return
-    try:
-        async with db_connection() as db:
-            cur = await db.execute("SELECT telegram_id FROM users WHERE id=?", (owner_id,))
-            row = await cur.fetchone()
-        if not row:
-            return
-        from aiogram import Bot
-        from aiogram.client.default import DefaultBotProperties
-        from aiogram.enums import ParseMode
-        b = Bot(settings.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
-        try:
-            await b.send_message(row["telegram_id"], text, reply_markup=keyboard)
-        finally:
-            await b.session.close()
-    except Exception:
-        log.exception("notify_master failed owner_id=%s", owner_id)
 
 
 async def send_invoice_for_months(message: Message, months: int):
@@ -116,8 +95,14 @@ async def start(message: Message):
             row = await cur.fetchone()
             if not row:
                 cur = await db.execute(
-                    "INSERT INTO users(telegram_id,username,full_name,referred_by) VALUES(?,?,?,?)",
-                    (message.from_user.id, message.from_user.username, message.from_user.full_name, ref_id),
+                    "INSERT INTO users(telegram_id,username,full_name,referred_by,avatar_url) VALUES(?,?,?,?,?)",
+                    (
+                        message.from_user.id,
+                        message.from_user.username,
+                        message.from_user.full_name,
+                        ref_id,
+                        "",
+                    ),
                 )
                 uid = cur.lastrowid
                 if settings.trial_enabled and settings.trial_days:
@@ -125,6 +110,14 @@ async def start(message: Message):
                         "UPDATE users SET trial_used=1,subscription_until=datetime('now',?) WHERE id=?",
                         (f"+{settings.trial_days} days", uid),
                     )
+                if ref_id:
+                    try:
+                        await db.execute(
+                            "INSERT OR IGNORE INTO referrals(referrer_id,referred_id,status) VALUES(?,?,?)",
+                            (ref_id, uid, "registered"),
+                        )
+                    except Exception:
+                        pass
                 await db.commit()
         if buy_months:
             await send_invoice_for_months(message, buy_months)
@@ -157,12 +150,85 @@ async def id_cmd(message: Message):
     )
 
 
+@router.message(Command("ref"))
+async def ref_cmd(message: Message):
+    async with db_connection() as db:
+        cur = await db.execute("SELECT id FROM users WHERE telegram_id=?", (message.from_user.id,))
+        row = await cur.fetchone()
+        if not row:
+            await message.answer("Сначала отправьте /start")
+            return
+        uid = row["id"]
+        cur = await db.execute(
+            "SELECT COUNT(*) n FROM referrals WHERE referrer_id=? AND status='activated'",
+            (uid,),
+        )
+        activated = (await cur.fetchone())["n"]
+        cur = await db.execute(
+            "SELECT COUNT(*) n FROM spin_credits WHERE user_id=? AND used=0", (uid,)
+        )
+        spins = (await cur.fetchone())["n"]
+    link = f"https://t.me/{settings.bot_username}?start=ref_{uid}"
+    await message.answer(
+        "🎁 <b>Реферальная система</b>\n\n"
+        f"Ваша ссылка:\n<code>{link}</code>\n\n"
+        f"Подтверждённых друзей: <b>{activated}</b>\n"
+        f"Доступных прокрутов: <b>{spins}</b>"
+    )
+
+
+@router.callback_query(F.data == "ref:list")
+async def ref_list(cb: CallbackQuery):
+    async with db_connection() as db:
+        cur = await db.execute("SELECT id FROM users WHERE telegram_id=?", (cb.from_user.id,))
+        row = await cur.fetchone()
+        if not row:
+            await cb.answer("Сначала /start", show_alert=True)
+            return
+        uid = row["id"]
+        cur = await db.execute(
+            "SELECT r.id,r.status,r.created_at,r.activated_at,"
+            "u.telegram_id,u.username,u.full_name "
+            "FROM referrals r JOIN users u ON u.id=r.referred_id "
+            "WHERE r.referrer_id=? ORDER BY r.id DESC LIMIT 50",
+            (uid,),
+        )
+        rows = await cur.fetchall()
+    if not rows:
+        await cb.message.answer("👥 Пока никто не перешёл по вашей ссылке.")
+        await cb.answer()
+        return
+    lines, kb_rows = [], []
+    for r in rows:
+        who = (
+            f"@{r['username']}"
+            if r["username"]
+            else (r["full_name"] or f"ID {r['telegram_id']}")
+        )
+        status = "🟢 активирован" if r["status"] == "activated" else "⚪ зарегистрирован"
+        lines.append(f"👤 <b>{who}</b> · <code>{r['telegram_id']}</code> · {status}")
+        kb_rows.append([
+            InlineKeyboardButton(
+                text=f"Написать {who}",
+                url=f"tg://user?id={r['telegram_id']}",
+            )
+        ])
+    text = "👥 <b>Ваши клиенты по реферальной ссылке</b>\n\n" + "\n".join(lines)
+    kb = InlineKeyboardMarkup(inline_keyboard=kb_rows)
+    try:
+        await cb.message.edit_text(text, reply_markup=kb)
+    except Exception:
+        await cb.message.answer(text, reply_markup=kb)
+    await cb.answer()
+
+
 @router.message(Command("help"))
 async def help_cmd(message: Message):
     await message.answer(
         "Команды:\n"
         "/start — открыть BeautySlot\n"
         "/id — показать ID\n"
+        "/ref — реферальная ссылка\n"
         "/plans — тарифы\n"
         "/paysupport — помощь по оплате"
     )
@@ -621,7 +687,8 @@ async def adm_gift_days(message: Message, state: FSMContext, bot: Bot):
         tg_id = (await cur.fetchone())["telegram_id"]
     try:
         await bot.send_message(
-            tg_id, f"🎁 <b>Приятный бонус от BeautySlot!</b>\n\nВаша подписка продлена на {days} дн."
+            tg_id,
+            f"🎁 Вам продлили подписку на {days} дн. администратором BeautySlot.",
         )
     except Exception:
         log.exception("Gift notify failed user_id=%s", target)
