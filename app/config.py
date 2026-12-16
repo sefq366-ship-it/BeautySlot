@@ -24,4 +24,30 @@ class Settings:
     audit_enabled: bool = os.getenv("AUDIT_ENABLED", "true").lower() == "true"
     low_stock_notify: bool = os.getenv("LOW_STOCK_NOTIFY", "true").lower() == "true"
 
+    # Реферальная система
+    referral_ladder_json: str = os.getenv(
+        "REFERRAL_LADDER_JSON",
+        '[{"friends":1,"days":3},{"friends":3,"days":7},{"friends":5,"days":30},{"friends":10,"days":90}]',
+    )
+    referral_activate_days: int = int(os.getenv("REFERRAL_ACTIVATE_DAYS", "7"))
+    referral_max_rewards_per_day: int = int(os.getenv("REFERRAL_MAX_REWARDS_PER_DAY", "10"))
+    spin_prizes_json: str = os.getenv(
+        "SPIN_PRIZES_JSON",
+        '[{"label":"+1 день","days":1,"weight":30},{"label":"+3 дня","days":3,"weight":25},{"label":"+7 дней","days":7,"weight":18},{"label":"Скидка 10%","days":0,"weight":12},{"label":"Скидка 20%","days":0,"weight":8},{"label":"+30 дней","days":30,"weight":4},{"label":"+60 дней","days":60,"weight":2},{"label":"Пусто","days":0,"weight":1}]',
+    )
+
+    @property
+    def referral_ladder(self):
+        try:
+            return json.loads(self.referral_ladder_json)
+        except Exception:
+            return [{"friends": 1, "days": 3}, {"friends": 3, "days": 7}, {"friends": 5, "days": 30}, {"friends": 10, "days": 90}]
+
+    @property
+    def spin_prizes(self):
+        try:
+            return json.loads(self.spin_prizes_json)
+        except Exception:
+            return []
+
 settings = Settings()
